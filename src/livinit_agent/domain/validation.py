@@ -1,0 +1,193 @@
+"""Factual Validation — ordinary Python over the Candidate Design.
+
+Checks only factual constraints (completeness, Room bounds, Product collision, door
+clearance, and — for a move — preserved Product/budget facts). Studio Operation
+construction and replay happen afterward and are not Validation checks. Numeric
+policy follows ``docs/VALIDATION.md``.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+
+from livinit_agent.contracts.io import KnownCost, ValidationIssue, ValidationReport
+from livinit_agent.contracts.studio import DesignEntity, StudioDesignDocument
+from livinit_agent.designer import MoveProposal
+from livinit_agent.domain.geometry import (
+    AREA_EPSILON,
+    Polygon,
+    door_clear_zone,
+    footprint,
+    intersection_area,
+    within_room,
+)
+from livinit_agent.domain.room import NormalizedRoom
+
+SURFACE_COVERING_CATEGORIES = {"rug", "runner", "area_rug", "carpet"}
+
+
+def _normalize_category(category: str | None) -> str:
+    return (category or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def is_surface_covering(entity: DesignEntity) -> bool:
+    return _normalize_category(entity.asset_snapshot.category) in SURFACE_COVERING_CATEGORIES
+
+
+def _entity_footprint(entity: DesignEntity) -> Polygon:
+    snapshot = entity.asset_snapshot
+    transform = entity.transform
+    return footprint(
+        transform.position,
+        transform.rotation,
+        transform.scale,
+        width=snapshot.width,
+        depth=snapshot.depth,
+    )
+
+
+def known_cost(document: StudioDesignDocument) -> KnownCost:
+    """Decimal sum of per-instance USD prices; unknown prices stay unknown."""
+    total = Decimal("0")
+    incomplete = False
+    for entity in document.entities.values():
+        raw = entity.asset_snapshot.price_amount
+        if raw is None:
+            incomplete = True
+            continue
+        try:
+            total += Decimal(raw)
+        except InvalidOperation:
+            incomplete = True
+    return KnownCost(amount=total, currency="USD", incomplete=incomplete)
+
+
+def _preserved_facts_issues(
+    baseline: StudioDesignDocument, candidate: StudioDesignDocument
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    if set(candidate.entities) != set(baseline.entities):
+        issues.append(
+            ValidationIssue(
+                rule="preserved_facts",
+                evidence="A move must not add or remove Product Instances.",
+                explanation="The move changed the set of Product Instances in the room.",
+            )
+        )
+        return issues
+    for entity_id, candidate_entity in candidate.entities.items():
+        baseline_entity = baseline.entities[entity_id]
+        if (
+            candidate_entity.asset_id != baseline_entity.asset_id
+            or candidate_entity.asset_snapshot != baseline_entity.asset_snapshot
+            or candidate_entity.material != baseline_entity.material
+        ):
+            issues.append(
+                ValidationIssue(
+                    rule="preserved_facts",
+                    identities=[entity_id],
+                    evidence="A move changes only transforms.",
+                    explanation=f"Product facts for {entity_id} changed during a move.",
+                )
+            )
+    return issues
+
+
+def _geometry_issues(
+    candidate: StudioDesignDocument, room: NormalizedRoom
+) -> list[ValidationIssue]:
+    issues: list[ValidationIssue] = []
+    footprints = {eid: _entity_footprint(e) for eid, e in candidate.entities.items()}
+    solids = {
+        eid: fp
+        for eid, fp in footprints.items()
+        if not is_surface_covering(candidate.entities[eid])
+    }
+
+    # Room bounds apply to every footprint, including surface coverings.
+    for entity_id, fp in footprints.items():
+        if not within_room(fp, room.width, room.depth):
+            issues.append(
+                ValidationIssue(
+                    rule="room_bounds",
+                    identities=[entity_id],
+                    evidence=f"room {room.width:g}m x {room.depth:g}m",
+                    explanation=f"{entity_id} extends outside the room.",
+                )
+            )
+
+    # Product collision: solid vs solid only.
+    solid_ids = list(solids)
+    for i in range(len(solid_ids)):
+        for j in range(i + 1, len(solid_ids)):
+            a, b = solid_ids[i], solid_ids[j]
+            if intersection_area(solids[a], solids[b]) > AREA_EPSILON:
+                issues.append(
+                    ValidationIssue(
+                        rule="product_collision",
+                        identities=[a, b],
+                        evidence="overlapping solid footprints",
+                        explanation=f"{a} and {b} overlap.",
+                    )
+                )
+
+    # Door clearance: solid footprints vs each inward door clear zone.
+    for door in candidate.room.geometry.room_doors:
+        zone = door_clear_zone(door.center, room.width, room.depth, opening_width=door.width)
+        for entity_id, fp in solids.items():
+            if intersection_area(fp, zone) > AREA_EPSILON:
+                issues.append(
+                    ValidationIssue(
+                        rule="door_clearance",
+                        identities=[entity_id],
+                        evidence=f"door {door.id}",
+                        explanation=f"{entity_id} blocks the clearance of door {door.id}.",
+                    )
+                )
+    return issues
+
+
+MOVE_CHECKS = [
+    "unknown_target",
+    "preserved_facts",
+    "budget_preserved",
+    "room_bounds",
+    "product_collision",
+    "door_clearance",
+]
+
+
+def validate_move(
+    baseline: StudioDesignDocument,
+    candidate: StudioDesignDocument,
+    proposal: MoveProposal,
+    room: NormalizedRoom,
+) -> ValidationReport:
+    issues: list[ValidationIssue] = []
+
+    unknown = [t.entity_id for t in proposal.targets if t.entity_id not in baseline.entities]
+    for entity_id in unknown:
+        issues.append(
+            ValidationIssue(
+                rule="unknown_target",
+                identities=[entity_id],
+                evidence="target not present in the baseline",
+                explanation=f"Cannot move unknown Product Instance {entity_id}.",
+            )
+        )
+
+    issues.extend(_preserved_facts_issues(baseline, candidate))
+
+    if known_cost(candidate) != known_cost(baseline):
+        issues.append(
+            ValidationIssue(
+                rule="budget_preserved",
+                evidence="Known Cost changed",
+                explanation="A move must preserve the baseline Known Cost exactly.",
+            )
+        )
+
+    issues.extend(_geometry_issues(candidate, room))
+
+    status = "fail" if issues else "pass"
+    return ValidationReport(status=status, checks=MOVE_CHECKS, issues=issues)

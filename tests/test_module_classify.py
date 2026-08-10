@@ -34,14 +34,14 @@ def test_unsupported_request_returns_unsupported_with_one_model_request() -> Non
 
 
 def test_recognized_but_unimplemented_action_is_provisional() -> None:
-    model = ScriptedStructuredModel([Classification(action="move_product_instances")])
+    # new_design has no handler until ticket 06, so it still lands on not_implemented.
+    model = ScriptedStructuredModel([Classification(action="new_design")])
 
     result = _run(
-        {"message": "move the sofa left", "baseline": studio_document(), "baseline_revision": 0},
+        {"message": "design a whole room", "baseline": studio_document(), "baseline_revision": 0},
         model,
     )
 
-    # Handlers for the supported actions arrive in tickets 03/04/06.
     assert result["result"] == "run_failed"
     assert result["code"] == "not_implemented"
 

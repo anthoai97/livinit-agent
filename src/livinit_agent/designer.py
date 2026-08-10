@@ -12,7 +12,7 @@ tool-call limit breach surfaces as ``DesignerLimitError``; the graph maps any
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
@@ -22,8 +22,12 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
+from livinit_agent.contracts.studio import Vec3
+
 MODEL_RUN_LIMIT = 3
 TOOL_RUN_LIMIT = 6
+
+_R = TypeVar("_R", bound=BaseModel)
 
 
 class DesignerError(Exception):
@@ -52,14 +56,57 @@ class AnswerRequest(BaseModel):
     recent_messages: list[str] = Field(default_factory=list)
 
 
+class MoveTarget(BaseModel):
+    """A requested new transform for one existing Product Instance."""
+
+    entity_id: str = Field(description="An existing Product Instance id to move.")
+    position: Vec3 | None = None
+    rotation: Vec3 | None = None
+    scale: Vec3 | None = None
+
+
+class MoveProposal(BaseModel):
+    """Only existing target Product Instance ids and their replacement transforms."""
+
+    targets: list[MoveTarget] = Field(default_factory=list)
+
+
+class InstanceFact(BaseModel):
+    """A compact, model-visible fact about one existing Product Instance."""
+
+    entity_id: str
+    product: str
+    position: Vec3
+    rotation: Vec3
+    scale: Vec3
+
+
+class MoveRequest(BaseModel):
+    """Bounded, model-visible context for a move."""
+
+    message: str
+    room_summary: str
+    instances: list[InstanceFact]
+    recent_messages: list[str] = Field(default_factory=list)
+
+
 class Designer(Protocol):
     def answer(self, request: AnswerRequest) -> DesignAnswer: ...
+
+    def propose_move(self, request: MoveRequest) -> MoveProposal: ...
 
 
 _ANSWER_SYSTEM_PROMPT = (
     "You answer a question about the current room design using only the provided "
     "evidence. Populate `evidence` with the specific baseline facts you relied on. "
     "Do not propose changes, select or place products, or produce operations."
+)
+
+_MOVE_SYSTEM_PROMPT = (
+    "You reposition furniture that already exists in the room. Return only targets "
+    "whose entity_id is listed among the existing instances, each with its new "
+    "transform. Do not add, remove, or replace products, change materials or the "
+    "room, or produce operations."
 )
 
 
@@ -72,13 +119,30 @@ def _render_answer_prompt(request: AnswerRequest) -> str:
     return "\n\n".join(parts)
 
 
+def _render_move_prompt(request: MoveRequest) -> str:
+    instances = "\n".join(
+        f"- {fact.entity_id} ({fact.product}) position={fact.position} "
+        f"rotation={fact.rotation} scale={fact.scale}"
+        for fact in request.instances
+    )
+    parts = [
+        f"Current room: {request.room_summary}",
+        f"Existing product instances:\n{instances or '(none)'}",
+    ]
+    if request.recent_messages:
+        history = "\n".join(f"- {message}" for message in request.recent_messages)
+        parts.append(f"Earlier user-visible messages:\n{history}")
+    parts.append(f"Request: {request.message}")
+    return "\n\n".join(parts)
+
+
 class LangChainDesigner:
     """Runtime Designer backed by one LangChain ``create_agent`` per task."""
 
     def __init__(self, model: BaseChatModel) -> None:
         self._model = model
 
-    def answer(self, request: AnswerRequest) -> DesignAnswer:
+    def _run(self, system_prompt: str, response_format: type[_R], prompt_text: str) -> _R:
         # list[Any] accommodates LangChain's invariant middleware generics.
         middleware: list[Any] = [
             ModelCallLimitMiddleware(run_limit=MODEL_RUN_LIMIT, exit_behavior="error"),
@@ -87,21 +151,25 @@ class LangChainDesigner:
         agent = create_agent(
             model=self._model,
             tools=[],
-            system_prompt=_ANSWER_SYSTEM_PROMPT,
-            response_format=DesignAnswer,
+            system_prompt=system_prompt,
+            response_format=response_format,
             middleware=middleware,
         )
         try:
-            result = agent.invoke(
-                {"messages": [HumanMessage(content=_render_answer_prompt(request))]}
-            )
+            result = agent.invoke({"messages": [HumanMessage(content=prompt_text)]})
         except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
             raise DesignerLimitError(str(exc)) from exc
 
         structured = result.get("structured_response")
-        if not isinstance(structured, DesignAnswer):
-            raise DesignerError("The designer did not return a structured answer.")
+        if not isinstance(structured, response_format):
+            raise DesignerError("The designer did not return a structured result.")
         return structured
+
+    def answer(self, request: AnswerRequest) -> DesignAnswer:
+        return self._run(_ANSWER_SYSTEM_PROMPT, DesignAnswer, _render_answer_prompt(request))
+
+    def propose_move(self, request: MoveRequest) -> MoveProposal:
+        return self._run(_MOVE_SYSTEM_PROMPT, MoveProposal, _render_move_prompt(request))
 
 
 def build_designer() -> Designer:

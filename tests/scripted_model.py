@@ -12,7 +12,13 @@ from typing import TypeVar
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel
 
-from livinit_agent.designer import AnswerRequest, DesignAnswer, DesignerError
+from livinit_agent.designer import (
+    AnswerRequest,
+    DesignAnswer,
+    DesignerError,
+    MoveProposal,
+    MoveRequest,
+)
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
 
@@ -39,17 +45,29 @@ class ScriptedStructuredModel:
 
 
 class ScriptedDesigner:
-    """A scripted Designer that returns a canned answer or raises a DesignerError."""
+    """A scripted Designer returning canned outputs, or raising a DesignerError.
+
+    ``move`` may be a single MoveProposal or a sequence consumed one per call (so the
+    repair loop in ticket 05 can script a first and a replacement proposal).
+    """
 
     def __init__(
         self,
         *,
         answer: DesignAnswer | None = None,
+        move: MoveProposal | Sequence[MoveProposal] | None = None,
         raises: DesignerError | None = None,
     ) -> None:
         self._answer = answer
+        if move is None:
+            self._moves: list[MoveProposal] = []
+        elif isinstance(move, MoveProposal):
+            self._moves = [move]
+        else:
+            self._moves = list(move)
         self._raises = raises
         self.requests: list[AnswerRequest] = []
+        self.move_requests: list[MoveRequest] = []
 
     def answer(self, request: AnswerRequest) -> DesignAnswer:
         self.requests.append(request)
@@ -58,3 +76,11 @@ class ScriptedDesigner:
         if self._answer is None:
             raise AssertionError("ScriptedDesigner has no scripted answer")
         return self._answer
+
+    def propose_move(self, request: MoveRequest) -> MoveProposal:
+        self.move_requests.append(request)
+        if self._raises is not None:
+            raise self._raises
+        if not self._moves:
+            raise AssertionError("ScriptedDesigner ran out of scripted move proposals")
+        return self._moves.pop(0)

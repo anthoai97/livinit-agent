@@ -19,6 +19,7 @@ persistence). Direct tests compile ``build_design_conversation()`` with an
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -26,20 +27,44 @@ from pydantic import ValidationError
 
 from livinit_agent.classify import classify_request
 from livinit_agent.context import room_summary
-from livinit_agent.contracts.io import Answer, CallerInput, InvalidInput, RunFailed, Unsupported
+from livinit_agent.contracts.io import (
+    Answer,
+    CallerInput,
+    CandidateFailed,
+    CandidateSummary,
+    InvalidInput,
+    NoChange,
+    ProposedOperationBatch,
+    RunFailed,
+    Unsupported,
+    ValidatedCandidate,
+    ValidationIssue,
+)
 from livinit_agent.contracts.studio import StudioDesignDocument
 from livinit_agent.designer import (
     AnswerRequest,
     Designer,
     DesignerError,
     DesignerLimitError,
+    InstanceFact,
+    MoveRequest,
     build_designer,
 )
-from livinit_agent.domain.room import RoomRejection, normalize_room
+from livinit_agent.domain.candidate import build_move_candidate
+from livinit_agent.domain.diff import (
+    UnsupportedOperationError,
+    apply_operations,
+    diff_move_operations,
+)
+from livinit_agent.domain.digest import baseline_digest
+from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
+from livinit_agent.domain.validation import known_cost, validate_move
 from livinit_agent.model import StructuredModel, build_model
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
+# One Proposed Operation Batch permits 1-50 operations.
+MAX_BATCH_OPERATIONS = 50
 
 
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
@@ -143,6 +168,133 @@ def build_design_conversation(
             "messages": [state["message"], answer.answer],
         }
 
+    def move_products(state: State) -> dict[str, Any]:
+        baseline = StudioDesignDocument.model_validate(state["baseline"])
+        room = normalize_room(baseline.room.geometry)
+        if isinstance(room, RoomRejection):  # defensive: prepare_turn already validated
+            return {
+                "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
+            }
+
+        earlier = state.get("messages", [])[-MAX_HISTORY_MESSAGES:]
+        instances = [
+            InstanceFact(
+                entity_id=entity_id,
+                product=entity.asset_snapshot.name,
+                position=entity.transform.position,
+                rotation=entity.transform.rotation,
+                scale=entity.transform.scale,
+            )
+            for entity_id, entity in baseline.entities.items()
+        ]
+        request = MoveRequest(
+            message=state["message"],
+            room_summary=room_summary(baseline),
+            instances=instances,
+            recent_messages=earlier,
+        )
+        try:
+            proposal = _designer().propose_move(request)
+        except DesignerLimitError:
+            return {
+                "result": RunFailed(
+                    code="model_or_tool_limit",
+                    message="The designer exceeded its model- or tool-call budget.",
+                ).model_dump(mode="json")
+            }
+        except DesignerError:
+            return {
+                "result": RunFailed(
+                    code="designer_failed",
+                    message="The designer could not produce a move proposal.",
+                ).model_dump(mode="json")
+            }
+
+        return _evaluate_move(state, baseline, room, proposal)
+
+    def _evaluate_move(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+        proposal: Any,
+    ) -> dict[str, Any]:
+        candidate = build_move_candidate(baseline, proposal)
+        report = validate_move(baseline, candidate, proposal, room)
+        if report.status == "fail":
+            return {
+                "result": CandidateFailed(
+                    root_action="move_product_instances",
+                    issues=report.issues,
+                    message="The requested move could not be validated.",
+                ).model_dump(mode="json")
+            }
+
+        try:
+            operations = diff_move_operations(baseline, candidate)
+        except UnsupportedOperationError:
+            return {"result": _unsupported_operation_result()}
+
+        if not operations:
+            return {
+                "result": NoChange(
+                    root_action="move_product_instances",
+                    message="The requested move is already satisfied by the baseline.",
+                ).model_dump(mode="json")
+            }
+
+        if len(operations) > MAX_BATCH_OPERATIONS:
+            size_issue = ValidationIssue(
+                rule="candidate_size",
+                evidence=f"{len(operations)} operations exceed the batch limit of "
+                f"{MAX_BATCH_OPERATIONS}",
+                explanation="The move needs more operations than one batch permits.",
+            )
+            return {
+                "result": CandidateFailed(
+                    root_action="move_product_instances",
+                    issues=[size_issue],
+                    message="The move is too large for one operation batch.",
+                ).model_dump(mode="json")
+            }
+
+        try:
+            replayed = apply_operations(baseline, operations)
+        except UnsupportedOperationError:
+            return {"result": _unsupported_operation_result()}
+
+        if baseline_digest(replayed) != baseline_digest(candidate):
+            return {
+                "result": RunFailed(
+                    code="replay_mismatch",
+                    message="Replaying the operations did not reproduce the candidate.",
+                ).model_dump(mode="json")
+            }
+
+        batch = ProposedOperationBatch(
+            id=uuid.uuid4().hex,
+            base_revision=state["baseline_revision"],
+            operations=operations,
+        )
+        result = ValidatedCandidate(
+            root_action="move_product_instances",
+            base_revision=state["baseline_revision"],
+            batch=batch,
+            report=report,
+            summary=CandidateSummary(text=f"Moved {len(operations)} product instance(s)."),
+            known_cost=known_cost(candidate),
+            message="Here is the updated layout.",
+        )
+        return {
+            "result": result.model_dump(mode="json"),
+            "messages": [state["message"], result.message],
+        }
+
+    def _unsupported_operation_result() -> dict[str, Any]:
+        return RunFailed(
+            code="unsupported_operation",
+            message="The diff produced an operation the first slice cannot apply.",
+        ).model_dump(mode="json")
+
     def unsupported(state: State) -> dict[str, Any]:
         return {
             "result": Unsupported(
@@ -170,6 +322,7 @@ def build_design_conversation(
     builder.add_node("prepare_turn", prepare_turn)
     builder.add_node("classify", classify)
     builder.add_node("answer_question", answer_question)
+    builder.add_node("move_products", move_products)
     builder.add_node("unsupported", unsupported)
     builder.add_node("not_implemented", not_implemented)
 
@@ -182,12 +335,13 @@ def build_design_conversation(
         route_action,
         {
             "new_design": "not_implemented",
-            "move_product_instances": "not_implemented",
+            "move_product_instances": "move_products",
             "design_question": "answer_question",
             "unsupported_or_unclear": "unsupported",
         },
     )
     builder.add_edge("answer_question", END)
+    builder.add_edge("move_products", END)
     builder.add_edge("unsupported", END)
     builder.add_edge("not_implemented", END)
     return builder
