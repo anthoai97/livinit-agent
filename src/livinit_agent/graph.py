@@ -40,6 +40,7 @@ from livinit_agent.contracts.io import (
     CandidateSummary,
     InvalidInput,
     NoChange,
+    PreviewResult,
     ProposedOperationBatch,
     RootAction,
     RunFailed,
@@ -73,6 +74,7 @@ from livinit_agent.domain.diff import (
 )
 from livinit_agent.domain.digest import baseline_digest
 from livinit_agent.domain.hydration import hydrate_selected
+from livinit_agent.domain.preview import top_down_preview
 from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
 from livinit_agent.domain.validation import known_cost, validate_move, validate_new_design
 from livinit_agent.model import ModelError, StructuredModel, build_model
@@ -141,6 +143,20 @@ def _run_with_one_repair(
         root_action=root_action, issues=second.issues, message=failure_message
     )
     return {"result": failed.model_dump(mode="json"), "messages": [user_message, failed.message]}
+
+
+def _preview(candidate: StudioDesignDocument) -> PreviewResult:
+    """Render a non-blocking top-down Preview of the verified Candidate.
+
+    A Preview failure is reported inside ``validated_candidate`` and never changes the
+    operation batch or invalidates the Candidate.
+    """
+    try:
+        return top_down_preview(candidate)
+    except Exception:  # non-blocking: report failure without touching the batch
+        return PreviewResult(
+            status="failed", failure="The top-down preview could not be generated."
+        )
 
 
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
@@ -434,6 +450,7 @@ def build_design_conversation(
             report=report,
             summary=CandidateSummary(text=f"Moved {len(operations)} product instance(s)."),
             known_cost=known_cost(candidate),
+            preview=_preview(candidate),
             message="Here is the updated layout.",
         )
         return {
@@ -579,6 +596,7 @@ def build_design_conversation(
                 text=f"Created a design with {len(candidate.entities)} product instance(s)."
             ),
             known_cost=known_cost(candidate),
+            preview=_preview(candidate),
             message="Here is a new design for your room.",
         )
         return {
