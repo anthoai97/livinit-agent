@@ -58,21 +58,7 @@ def test_unchanged_move_returns_no_change() -> None:
     assert "batch" not in result
 
 
-def test_unknown_target_returns_candidate_failed() -> None:
-    result = _run(
-        move=MoveProposal(targets=[MoveTarget(entity_id="ghost", position=(1.0, 1.0, 0.0))])
-    )
-    assert result["result"] == "candidate_failed"
-    assert any(issue["rule"] == "unknown_target" for issue in result["issues"])
-    assert "batch" not in result
-
-
-def test_out_of_bounds_move_returns_candidate_failed() -> None:
-    result = _run(
-        move=MoveProposal(targets=[MoveTarget(entity_id="ent-1", position=(3.95, 1.5, 0.0))])
-    )
-    assert result["result"] == "candidate_failed"
-    assert any(issue["rule"] == "room_bounds" for issue in result["issues"])
+# A first-attempt factual failure now triggers one repair (see test_repair.py).
 
 
 def test_designer_limit_returns_run_failed() -> None:

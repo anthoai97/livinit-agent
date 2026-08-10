@@ -71,6 +71,13 @@ class MoveProposal(BaseModel):
     targets: list[MoveTarget] = Field(default_factory=list)
 
 
+class RepairContext(BaseModel):
+    """The one repair invocation returns the prior proposal and all deterministic issues."""
+
+    prior_targets: list[MoveTarget] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+
+
 class InstanceFact(BaseModel):
     """A compact, model-visible fact about one existing Product Instance."""
 
@@ -82,12 +89,13 @@ class InstanceFact(BaseModel):
 
 
 class MoveRequest(BaseModel):
-    """Bounded, model-visible context for a move."""
+    """Bounded, model-visible context for a move (with optional repair context)."""
 
     message: str
     room_summary: str
     instances: list[InstanceFact]
     recent_messages: list[str] = Field(default_factory=list)
+    repair: RepairContext | None = None
 
 
 class Designer(Protocol):
@@ -132,6 +140,12 @@ def _render_move_prompt(request: MoveRequest) -> str:
     if request.recent_messages:
         history = "\n".join(f"- {message}" for message in request.recent_messages)
         parts.append(f"Earlier user-visible messages:\n{history}")
+    if request.repair is not None:
+        issues = "\n".join(f"- {issue}" for issue in request.repair.issues)
+        parts.append(
+            "Your previous proposal was rejected. Propose one complete replacement that "
+            f"resolves every problem:\n{issues or '- (none provided)'}"
+        )
     parts.append(f"Request: {request.message}")
     return "\n\n".join(parts)
 

@@ -20,6 +20,7 @@ persistence). Direct tests compile ``build_design_conversation()`` with an
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -47,7 +48,10 @@ from livinit_agent.designer import (
     DesignerError,
     DesignerLimitError,
     InstanceFact,
+    MoveProposal,
     MoveRequest,
+    MoveTarget,
+    RepairContext,
     build_designer,
 )
 from livinit_agent.domain.candidate import build_move_candidate
@@ -65,6 +69,18 @@ from livinit_agent.model import StructuredModel, build_model
 MAX_HISTORY_MESSAGES = 10
 # One Proposed Operation Batch permits 1-50 operations.
 MAX_BATCH_OPERATIONS = 50
+
+
+@dataclass
+class Repairable:
+    """A single attempt failed on repairable grounds (a factual or size issue).
+
+    Only these grounds consume the one Designer repair; unsupported operation types,
+    replay mismatches, and infrastructure failures return a terminal dict instead.
+    """
+
+    prior_targets: list[MoveTarget]
+    issues: list[ValidationIssue] = field(default_factory=list)
 
 
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
@@ -176,7 +192,34 @@ def build_design_conversation(
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
 
-        earlier = state.get("messages", [])[-MAX_HISTORY_MESSAGES:]
+        first = _attempt_move(state, baseline, room, repair=None)
+        if isinstance(first, dict):
+            return first  # validated / no_change / run_failed — no repair consumed
+
+        # One repair: return the prior proposal and every deterministic issue.
+        repair = RepairContext(
+            prior_targets=first.prior_targets,
+            issues=[issue.explanation for issue in first.issues],
+        )
+        second = _attempt_move(state, baseline, room, repair=repair)
+        if isinstance(second, dict):
+            return second
+        return {
+            "result": CandidateFailed(
+                root_action="move_product_instances",
+                issues=second.issues,
+                message="The move could not be validated after one repair.",
+            ).model_dump(mode="json")
+        }
+
+    def _attempt_move(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+        *,
+        repair: RepairContext | None,
+    ) -> dict[str, Any] | Repairable:
+        """One move attempt. A dict is terminal; a ``Repairable`` may consume the repair."""
         instances = [
             InstanceFact(
                 entity_id=entity_id,
@@ -191,7 +234,8 @@ def build_design_conversation(
             message=state["message"],
             room_summary=room_summary(baseline),
             instances=instances,
-            recent_messages=earlier,
+            recent_messages=state.get("messages", [])[-MAX_HISTORY_MESSAGES:],
+            repair=repair,
         )
         try:
             proposal = _designer().propose_move(request)
@@ -210,24 +254,18 @@ def build_design_conversation(
                 ).model_dump(mode="json")
             }
 
-        return _evaluate_move(state, baseline, room, proposal)
+        return _evaluate_candidate(state, baseline, room, proposal)
 
-    def _evaluate_move(
+    def _evaluate_candidate(
         state: State,
         baseline: StudioDesignDocument,
         room: NormalizedRoom,
-        proposal: Any,
-    ) -> dict[str, Any]:
+        proposal: MoveProposal,
+    ) -> dict[str, Any] | Repairable:
         candidate = build_move_candidate(baseline, proposal)
         report = validate_move(baseline, candidate, proposal, room)
         if report.status == "fail":
-            return {
-                "result": CandidateFailed(
-                    root_action="move_product_instances",
-                    issues=report.issues,
-                    message="The requested move could not be validated.",
-                ).model_dump(mode="json")
-            }
+            return Repairable(prior_targets=proposal.targets, issues=report.issues)
 
         try:
             operations = diff_move_operations(baseline, candidate)
@@ -243,19 +281,14 @@ def build_design_conversation(
             }
 
         if len(operations) > MAX_BATCH_OPERATIONS:
+            # A Candidate Size Issue is repairable, not a Validation Issue.
             size_issue = ValidationIssue(
                 rule="candidate_size",
                 evidence=f"{len(operations)} operations exceed the batch limit of "
                 f"{MAX_BATCH_OPERATIONS}",
                 explanation="The move needs more operations than one batch permits.",
             )
-            return {
-                "result": CandidateFailed(
-                    root_action="move_product_instances",
-                    issues=[size_issue],
-                    message="The move is too large for one operation batch.",
-                ).model_dump(mode="json")
-            }
+            return Repairable(prior_targets=proposal.targets, issues=[size_issue])
 
         try:
             replayed = apply_operations(baseline, operations)
