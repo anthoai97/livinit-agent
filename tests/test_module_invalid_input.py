@@ -30,10 +30,9 @@ def _run(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def test_valid_baseline_is_provisionally_unsupported() -> None:
-    result = _run({"message": "hi", "baseline": studio_document(), "baseline_revision": 0})
-    # Classification + the four branches arrive in ticket 02.
-    assert result["result"] == "unsupported"
+# A valid baseline now flows into classification; that path is covered in
+# test_module_classify.py with a scripted model. These tests only exercise the
+# pre-classification invalid_input gate, which never reaches (or builds) a model.
 
 
 def test_malformed_document_returns_invalid_input() -> None:
