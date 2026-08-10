@@ -1,6 +1,6 @@
-# Deterministic Validation
+# Factual Validation
 
-Validation is ordinary Python and the only blocking acceptance gate for a Candidate Design.
+Validation is ordinary Python and checks only factual Candidate Design constraints. Studio Operation construction and replay verification happen afterward and are not Validation checks.
 
 ## Proposal prerequisites
 
@@ -81,7 +81,7 @@ The same policy applies to initial proposals, repair proposals, and final Valida
 
 Every selected quantity has exactly one Product Instance and placement. Every Product Instance references its selected Product Snapshot.
 
-For `new_design`, Product Selection is non-empty. For `move_product_instances`, only requested existing targets may change. An already-satisfied move returns `no_change` before Validation.
+For `new_design`, Product Selection is non-empty. For `move_product_instances`, deterministic Candidate construction copies the baseline and changes only requested existing targets. Whether the resulting Candidate needs any operations is decided by the later diff.
 
 ### Room bounds
 
@@ -103,10 +103,6 @@ For `new_design`, Known Cost cannot exceed the optional USD maximum. When no max
 
 Every Product newly selected by the proposal must remain eligible after fresh post-proposal hydration. Existing baseline Products are not converted into unsupported stock or procurement claims.
 
-### Operation feasibility
-
-The deterministic diff against the Baseline Design must require 1-50 operations, and every operation must be an enabled first-slice type for the classified Root Action. A zero-operation move returns `no_change`; an excessive or unsupported diff is a Validation Issue and may use the one repair.
-
 ## Validation Report
 
 The report contains:
@@ -122,15 +118,17 @@ Each issue contains the failed rule, affected identities, factual evidence, and 
 
 ## Repair
 
-When hydration, Candidate construction, or Validation fails, all deterministic issues are returned to the Designer once. The replacement proposal is freshly hydrated and all checks rerun. A second failure returns `validation_failed` with no operation batch.
+When hydration, Candidate construction, or factual Validation fails, all deterministic issues are returned to the Designer once. The replacement proposal is freshly hydrated and all factual checks rerun. A second failure returns `candidate_failed` with no operation batch.
 
 ## Validated Candidate
 
 A Candidate becomes a Validated Candidate when:
 
-1. Every enabled check passes.
-2. Deterministic operation diff succeeds.
-3. Reapplying resolved operations to the baseline reproduces the Candidate exactly.
+1. Every factual Validation check passes.
+2. One deterministic diff produces 1-50 enabled first-slice operations.
+3. Reapplying that exact diff result to the baseline reproduces the Candidate exactly.
+
+The diff is not rerun to create the response. Its verified operation objects become the Proposed Operation Batch. More than 50 required operations is a repairable Candidate Size Issue, not a Validation Issue. An unsupported operation type, diff exception, or replay mismatch is an implementation failure and returns `run_failed` without Designer repair.
 
 Preview is generated afterward and is non-blocking. No Design Reviewer participates in first-slice acceptance.
 

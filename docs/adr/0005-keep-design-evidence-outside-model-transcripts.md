@@ -8,4 +8,4 @@ The caller's Baseline Design and deterministic Candidate construction own Design
 
 ## Consequences
 
-The Context Builder must project every fact an invocation needs. Conversation continuity stores only user-visible messages, confirmed constraints, and design intent that the current baseline does not already represent.
+The Context Builder must project every fact an invocation needs from the current baseline and a bounded view of user-visible messages. No model extracts or mutates structured conversation memory in the first slice.

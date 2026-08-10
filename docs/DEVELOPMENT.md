@@ -42,7 +42,7 @@ Root `langgraph.json` registers the server-managed graph:
 }
 ```
 
-The exported `graph` is compiled without an application checkpointer; Agent Server handles persistence. The same graph builder accepts an explicit checkpointer for direct integration tests.
+The exported `graph` is compiled without an application checkpointer; Agent Server handles persistence. Direct graph tests may compile the builder with `InMemorySaver`, but no direct graph configuration is used for restart persistence.
 
 ## Run
 
@@ -58,6 +58,8 @@ Expected endpoints:
 
 Use `uv run langgraph dev --tunnel` for Safari or networks that block localhost Studio connections.
 
+`langgraph dev` stores local checkpoint and memory data under `.langgraph_api` in the working directory. Keep that generated directory uncommitted. The persistence integration test starts the server in an isolated working directory, creates and invokes a thread, stops the process, restarts it without deleting `.langgraph_api`, and continues the same thread.
+
 ## Verification
 
 Before calling the first slice complete, verify:
@@ -69,7 +71,9 @@ Before calling the first slice complete, verify:
 5. Preview failure remains non-blocking.
 6. Product tool and model traces expose bounded context only.
 7. A Designer invocation cannot exceed three model requests or six Product tool calls.
-8. Agent Server restores a thread after restart.
-9. The direct `AsyncSqliteSaver` integration test restores conversation facts, design intent, and the last baseline revision/digest.
+8. Agent Server restores user-visible messages and the last baseline revision/digest after a process restart using the same `.langgraph_api` data.
+9. Direct graph tests use `InMemorySaver` and make no restart-durability claim.
 
 Studio is a debugging surface. Executable tests remain authoritative.
+
+Official persistence behavior: [LangGraph development-server data storage](https://docs.langchain.com/langsmith/data-storage-and-privacy#in-memory-development-server).

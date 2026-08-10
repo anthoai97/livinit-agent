@@ -23,9 +23,9 @@ User Turn + authoritative baseline
   -> small action classifier
   -> one Designer agent with Product tools
   -> deterministic Product hydration
-  -> deterministic Validation
-  -> at most one whole-candidate repair
-  -> deterministic Studio Operation diff
+  -> factual Validation
+  -> one deterministic Studio Operation diff and replay
+  -> at most one whole-candidate repair for factual or batch-size issues
   -> optional Preview
   -> result
 ```
@@ -43,4 +43,3 @@ uv run langgraph dev
 ```
 
 Follow [LangGraph Studio: Set up local Agent Server](https://docs.langchain.com/oss/python/langgraph/studio#set-up-local-agent-server) and [DEVELOPMENT.md](docs/DEVELOPMENT.md).
-

@@ -22,9 +22,8 @@ User Turn + authoritative baseline
   -> Root Action classifier
   -> one Designer agent with Product tools
   -> deterministic Product hydration and Candidate construction
-  -> deterministic Validation
-  -> at most one complete Designer repair
-  -> deterministic Studio Operation diff
+  -> Candidate evaluation: factual Validation, one operation diff, replay
+  -> at most one complete repair loop for factual or batch-size issues
   -> optional top-down Preview
   -> terminal result
 ```
@@ -57,9 +56,10 @@ The baseline is the only source of truth for Room, Product, placement, appearanc
 The Conversation Thread checkpoints only:
 
 - User-visible conversation messages.
-- Confirmed constraints and design intent not represented by the baseline.
-- Last observed baseline revision and canonical digest.
-- Current Root Action and compact result metadata.
+- Last observed baseline revision.
+- Last observed baseline canonical digest.
+
+Messages are appended and baseline markers are updated by deterministic graph code. Models cannot mutate thread State. Root Action, proposals, Candidates, Validation Reports, operation batches, and result metadata remain invocation-local.
 
 A Candidate Design exists only during one run. It is not promoted to an internal Working Design.
 
@@ -79,7 +79,7 @@ Contains:
 - Optional Preview result.
 - User-facing response.
 
-`validated_candidate` means deterministic Validation passed. It does not mean the backend persisted the operations. The caller or existing backend owns persistence and stale-revision rejection.
+`validated_candidate` means factual Validation passed and the exact returned operation batch reproduced the Candidate during replay verification. It does not mean the backend persisted the operations. The caller or existing backend owns persistence and stale-revision rejection.
 
 ### `answer`
 
@@ -97,9 +97,9 @@ Explains that the request is outside the first slice or lacks safe target inform
 
 Contains a stable code for a malformed baseline, unsupported Room, stale baseline revision, or same-revision digest conflict. Input validation happens before classification and produces no operation batch.
 
-### `validation_failed`
+### `candidate_failed`
 
-Contains the final Validation Issues after one complete repair attempt. It contains no operation batch.
+Contains the final factual Validation Issues or Candidate Size Issue after one complete repair attempt. It contains no operation batch.
 
 ### `run_failed`
 
@@ -120,26 +120,26 @@ For `new_design`, the Designer returns:
 - One placement per proposed Product Instance.
 - Assumptions and Soft Preference trade-offs.
 
-For `move_product_instances`, it returns only target placement changes and preserved target evidence.
-
 For `design_question`, it returns an answer and referenced baseline evidence.
 
-For `new_design`, the model may propose Product identities returned by its tools. Deterministic code freshly hydrates every model-selected identity, rejects invented Products, attaches Product Snapshots, constructs the Candidate Design, and owns every factual check. A move preserves Product facts from the authoritative baseline and does not reselect its targets from the catalog.
+For `move_product_instances`, `MoveProposal` contains only existing target Product Instance IDs and replacement transforms.
+
+For `new_design`, the model may propose Product identities returned by its tools. Deterministic code freshly hydrates every model-selected identity, rejects invented Products, attaches Product Snapshots, constructs the Candidate Design, and owns every factual check. A move copies the authoritative baseline and applies only the proposed target transforms; model-provided preservation claims have no authority.
 
 ## Repair
 
-When the first proposal fails Product hydration, Candidate construction, or Validation:
+When the first proposal fails Product hydration, Candidate construction, factual Validation, or the 50-operation batch limit:
 
 1. Return all deterministic issues to the same Designer with the baseline and prior proposal.
 2. Request one complete replacement Candidate proposal.
-3. Hydrate and validate once more.
-4. Return `validation_failed` if the replacement still fails.
+3. Hydrate, construct, factually validate, and diff the replacement once.
+4. Return `candidate_failed` if the replacement still has a factual issue or requires more than 50 operations.
 
 There are no issue fingerprints, owner groups, targeted downstream invalidation, or per-owner retry budgets in the first slice.
 
 ## Preview and review
 
-Preview runs after Validation and is non-blocking. A Preview failure is reported inside `validated_candidate`; it does not invalidate the Candidate.
+Preview runs after factual Validation, operation diff, and replay verification and is non-blocking. A Preview failure is reported inside `validated_candidate`; it does not invalidate the Candidate.
 
 There is no Design Reviewer model in the first slice. Review becomes a separate advisory or blocking capability only after measured evaluation demonstrates useful catches and an acceptable false-rejection rate.
 
@@ -161,7 +161,9 @@ The deterministic diff initially needs to emit:
 - `asset_add` and optional `studio_state_patch` for `new_design`.
 - `asset_transform` for `move_product_instances`.
 
-The Designer never constructs operation objects. The Proposed Operation Batch carries `base_revision`; persistence remains outside the Module. Strict acknowledgement state is deferred to web/backend integration.
+The Designer never constructs operation objects or authoritative Product Instance, batch, or operation identities. Deterministic Candidate construction creates new Product Instance IDs; deterministic operation construction creates batch and operation IDs once after factual Validation. Replay verification and delivery retries reuse those exact IDs. The Proposed Operation Batch carries `base_revision`; persistence remains outside the Module. Strict acknowledgement state is deferred to web/backend integration.
+
+The operation diff runs once per factually valid Candidate and its result is reused for replay verification and the returned batch. More than 50 required operations is a repairable Candidate Size Issue. An unsupported operation type, diff exception, or replay mismatch is an implementation failure that returns `run_failed` without consuming the Designer repair.
 
 ## Runtime
 
@@ -169,8 +171,8 @@ The Designer never constructs operation objects. The Proposed Operation Batch ca
 - One configurable model, initially Google GenAI/Gemini.
 - LangGraph Agent Server and LangSmith Studio as the only prototype runtime surface.
 - No custom FastAPI or SSE transport.
-- Agent Server-managed persistence for local server runs.
-- A graph factory that can compile with `AsyncSqliteSaver` for the explicit restart integration test.
+- Agent Server-managed persistence under `.langgraph_api` for local server runs.
+- `InMemorySaver` only for direct graph tests; it is not a prototype runtime persistence path.
 - In-memory model and catalog fakes for deterministic tests.
 - No placeholder Skills, per-role model settings, finish resolver, or future-only State fields.
 
@@ -181,6 +183,7 @@ Official framework references:
 - [Model and tool call limits](https://docs.langchain.com/oss/python/langchain/middleware/built-in#model-call-limit)
 - [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 - [LangGraph local Agent Server](https://docs.langchain.com/oss/python/langgraph/studio#set-up-local-agent-server)
+- [Local development-server data storage](https://docs.langchain.com/langsmith/data-storage-and-privacy#in-memory-development-server)
 
 ## Acceptance scenarios
 
@@ -192,30 +195,33 @@ Required scenarios:
 2. Every selected Product identity is freshly hydrated into an exact Product Snapshot.
 3. An invented or ineligible Product identity becomes a deterministic issue and receives no more than the one allowed repair.
 4. A spatially invalid first proposal receives one whole-candidate repair.
-5. A second invalid proposal returns `validation_failed` with no operations.
+5. A second invalid or oversized proposal returns `candidate_failed` with no operations.
 6. Move changes only the targeted Product Instances and returns one `asset_transform` per changed target.
 7. Design question returns an answer and no operations.
 8. Unsupported action returns `unsupported` and no operations.
 9. An already-satisfied move returns `no_change` and no operations.
 10. Malformed, non-rectangular, stale, or conflicting baseline input returns `invalid_input` before classification.
 11. Preview failure still returns `validated_candidate` with Preview failure evidence.
-12. Reapplying the resolved operation batch to the baseline reproduces the Candidate Design.
+12. The operation diff runs once for a factually valid Candidate, and reapplying that exact result reproduces the Candidate Design.
 13. A stale operation batch is rejectable by its `base_revision`; the Module performs no rebase.
-14. Conversation facts and design intent restore through SQLite after process restart.
+14. User-visible messages and the last baseline revision/digest restore after restarting `langgraph dev` with the same `.langgraph_api` directory.
 15. All eight Studio Operation Pydantic schemas match the current public contract.
 16. Product retrieval exposes no credentials, raw rows, embeddings, or unsupported stock claims.
 17. Classifier and Designer runs stop at their documented model and Product-tool budgets.
+18. Product Instance, batch, and operation IDs are never model-generated; replay and delivery retries reuse the created IDs.
+19. An unsupported diff type, diff exception, or replay mismatch returns `run_failed` without invoking Designer repair.
 
 ## Implementation order
 
-1. **Contracts:** package scaffold, Pydantic Studio/Product/result/operation models, and operation reduction characterization tests.
-2. **Facts:** Product hydration, Room normalization, deterministic Validation, and focused unit tests.
-3. **Catalog:** Product tools over an in-memory catalog, then the real RAG/catalog Adapter.
-4. **Designer:** one `create_agent` with scripted-model tests for new Design, move, question, and repair.
-5. **Graph:** classifier and four deterministic branches with minimal thread State.
-6. **Persistence:** Agent Server thread verification and direct SQLite restart integration test.
-7. **Presentation:** deterministic operation diff and optional top-down Preview.
-8. **Live smoke:** one new Design and one move using the configured model and real catalog.
+1. **Contracts:** package scaffold, Pydantic Studio/Product/result/operation models, deterministic identity ownership, and operation reduction characterization tests.
+2. **Facts:** Product hydration, Room normalization, factual Validation, and focused unit tests.
+3. **Operations:** one deterministic diff, batch-size classification, replay verification, and focused tests.
+4. **Catalog:** Product tools over an in-memory catalog, then the real RAG/catalog Adapter.
+5. **Designer:** one `create_agent` with scripted-model tests for new Design, move, question, and repair.
+6. **Graph:** classifier and four deterministic branches with minimal thread State.
+7. **Persistence:** Agent Server restart test using its `.langgraph_api` data; direct graph tests use `InMemorySaver`.
+8. **Presentation:** optional non-blocking top-down Preview over the verified Candidate.
+9. **Live smoke:** one new Design and one move using the configured model and real catalog.
 
 Each step is complete only when its observable contract tests pass. Product replacement begins only after the first slice passes end to end.
 

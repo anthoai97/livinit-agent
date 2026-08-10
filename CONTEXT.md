@@ -35,11 +35,11 @@ The caller-owned Design document and revision used as the authoritative starting
 _Avoid_: Checkpointed Design, agent-owned Design
 
 **Candidate Design**:
-A proposed Design derived from a Baseline Design that has not yet passed deterministic Validation.
+A proposed Design derived from a Baseline Design that has not yet passed factual Validation and operation replay verification.
 _Avoid_: Working Design, partial commit
 
 **Validated Candidate**:
-A Candidate Design that passed deterministic Validation and produced a Proposed Operation Batch. It has not necessarily been persisted by the caller.
+A Candidate Design that passed factual Validation and produced a replay-verified Proposed Operation Batch. It has not necessarily been persisted by the caller.
 _Avoid_: Accepted Design, committed Design
 
 **Design Change**:
@@ -87,7 +87,7 @@ _Avoid_: Room state, geometry JSON
 ## Conversation and workflow
 
 **Conversation Thread**:
-The saved conversation facts and design intent for one prototype session.
+The saved user-visible conversation for one prototype session.
 _Avoid_: Design persistence, revision history
 
 **Root Action**:
@@ -99,8 +99,12 @@ The single model-driven role that proposes design direction, Product identities,
 _Avoid_: Architect, Asset Curator, Spatial Planner, Design Reviewer
 
 **Validation Issue**:
-A deterministic finding that explains why a Candidate Design cannot become a Validated Candidate.
+A deterministic factual finding that explains why a Candidate Design cannot become a Validated Candidate.
 _Avoid_: Reviewer opinion, warning
+
+**Candidate Size Issue**:
+A repairable finding that a Candidate Design would require more Studio Operations than one Proposed Operation Batch permits.
+_Avoid_: Validation Issue, operation implementation failure
 
 ## Studio change language
 
