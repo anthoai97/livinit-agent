@@ -1,0 +1,28 @@
+# Tracked model-provider profiles: the single source of truth for the classifier and
+# Designer model. Select a profile with LIVINIT_LLM_PROFILE; an unset value uses the
+# default below. API keys are NEVER stored here — they stay in the standard provider
+# environment variables (OPENAI_API_KEY, GOOGLE_API_KEY, ANTHROPIC_API_KEY, or
+# CLIPROXYAPI_API_KEY).
+
+default = "gemini"
+
+[profiles.openai]
+provider = "openai"
+model = "gpt-5.6-sol"
+
+[profiles.gemini]
+provider = "google_genai"
+model = "gemini-3.5-flash-lite"
+
+[profiles.anthropic]
+provider = "anthropic"
+model = "claude-sonnet-4-6"
+
+# OpenAI-compatible local proxy. The proxy speaks the OpenAI Responses API; its
+# bearer token stays in CLIPROXYAPI_API_KEY, never in this tracked file.
+[profiles.cliproxyapi]
+provider = "openai"
+model = "gpt-5.6-terra"
+base_url = "http://127.0.0.1:8317/v1"
+api_key_env = "CLIPROXYAPI_API_KEY"
+use_responses_api = true

@@ -89,7 +89,8 @@ Each Designer invocation uses at most three model requests and six Product tool 
 
 ## Designer
 
-The Designer is one LangChain `create_agent` using one configured model, bounded context, Product tools, and task-specific structured output.
+The Designer is one LangChain `create_agent` using the process-wide selected model profile, bounded
+context, Product tools, and task-specific structured output. The classifier uses that same profile.
 
 ### Prompt-visible context
 
@@ -97,7 +98,8 @@ The Context Builder projects only:
 
 - Current user message and a bounded projection of earlier user-visible messages.
 - A compact Room summary.
-- Relevant Product Instance and transform facts for a move.
+- Relevant Product Instance and Product Snapshot facts for a question or move, including transforms
+  for a move.
 - Product tool results requested during this invocation.
 - Complete deterministic repair issues, including any Candidate Size Issue, during the one repair invocation.
 
@@ -186,10 +188,14 @@ Only behavior with two real implementations receives a seam:
 
 | Seam | Runtime | Test |
 |---|---|---|
-| Model | Configured Gemini chat model | Scripted model |
+| Model | Selected OpenAI, Google Gemini, Anthropic Claude, or CLIProxyAPI chat model | Scripted model |
 | Product catalog | Supplied RAG/catalog source | In-memory catalog |
 
-Room normalization, factual Validation, operation diff, and Preview are ordinary functions. There is one model configuration and no placeholder Skill, finish resolver, Preview writer, or per-role configuration.
+The tracked provider-profile configuration supplies one provider-qualified model identifier to the
+shared model-construction seam. One profile is active process-wide, Gemini is the default, and
+credentials remain in provider environment variables. Room normalization, factual Validation,
+operation diff, and Preview are ordinary functions. There is no placeholder Skill, finish resolver,
+Preview writer, per-role model configuration, or automatic provider fallback.
 
 ## Persistence
 

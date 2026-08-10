@@ -1,2 +1,25 @@
+# Agent tooling
 .agents/
 .claude/
+
+# Environment / credentials (never commit)
+.env
+.env.*
+!.env.example
+
+# LangGraph Agent Server local data
+.langgraph_api/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
