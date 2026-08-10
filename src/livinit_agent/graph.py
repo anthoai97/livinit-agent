@@ -126,6 +126,7 @@ def _run_with_one_repair(
     *,
     root_action: RootAction,
     failure_message: str,
+    user_message: str,
     attempt: Callable[[Any], dict[str, Any] | Repairable],
 ) -> dict[str, Any]:
     """Run one attempt; on a repairable failure, run exactly one replacement attempt."""
@@ -136,13 +137,10 @@ def _run_with_one_repair(
     second = attempt(repair)
     if isinstance(second, dict):
         return second
-    return {
-        "result": CandidateFailed(
-            root_action=root_action,
-            issues=second.issues,
-            message=failure_message,
-        ).model_dump(mode="json")
-    }
+    failed = CandidateFailed(
+        root_action=root_action, issues=second.issues, message=failure_message
+    )
+    return {"result": failed.model_dump(mode="json"), "messages": [user_message, failed.message]}
 
 
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
@@ -190,10 +188,14 @@ class State(TypedDict, total=False):
     baseline: dict[str, Any]
     baseline_revision: int
     max_budget_usd: Any
-    # Application-owned thread State: user-visible messages (revision/digest markers
-    # arrive in ticket 08). Deterministic reducer only; no model writes here.
+    # Application-owned thread State, checkpointed for user-visible continuity: the
+    # user-visible messages and the last observed baseline revision + canonical digest.
+    # Deterministic reducers/writes only; no model writes here, and no duplicate
+    # Design, Candidate, report, batch, or result is ever checkpointed.
     messages: Annotated[list[str], _append_messages]
-    # Invocation-local routing + output.
+    last_baseline_revision: int
+    last_baseline_digest: str
+    # Invocation-local routing + output (overwritten each turn; cleared by prepare_turn).
     root_action: str
     result: dict[str, Any]
 
@@ -258,7 +260,39 @@ def build_design_conversation(
                     code=rejection.code, message=rejection.message
                 ).model_dump(mode="json")
             }
-        return {}
+
+        # Baseline reconciliation against the last observed markers (ticket 08). A lower
+        # revision is stale; the same revision with a different canonical digest is a
+        # conflict. Both fail before classification and leave prior thread State intact.
+        current_revision = turn.baseline_revision
+        current_digest = baseline_digest(turn.baseline)
+        prior_revision = state.get("last_baseline_revision")
+        prior_digest = state.get("last_baseline_digest")
+        if prior_revision is not None:
+            if current_revision < prior_revision:
+                return {
+                    "result": InvalidInput(
+                        code="stale_baseline",
+                        message="The baseline revision is older than the last observed "
+                        "revision for this conversation.",
+                    ).model_dump(mode="json")
+                }
+            if current_revision == prior_revision and current_digest != prior_digest:
+                return {
+                    "result": InvalidInput(
+                        code="revision_conflict",
+                        message="The baseline shares its revision with a different "
+                        "document already observed for this conversation.",
+                    ).model_dump(mode="json")
+                }
+
+        # Valid turn: update the last-observed markers and clear any prior terminal
+        # result so a resumed thread re-classifies instead of short-circuiting to END.
+        return {
+            "result": {},
+            "last_baseline_revision": current_revision,
+            "last_baseline_digest": current_digest,
+        }
 
     def classify(state: State) -> dict[str, Any]:
         document = StudioDesignDocument.model_validate(state["baseline"])
@@ -305,6 +339,7 @@ def build_design_conversation(
         return _run_with_one_repair(
             root_action="move_product_instances",
             failure_message="The move could not be validated after one repair.",
+            user_message=state["message"],
             attempt=lambda repair: _attempt_move(state, baseline, room, repair=repair),
         )
 
@@ -370,11 +405,13 @@ def build_design_conversation(
 
         operations = diff_move_operations(baseline, candidate)
         if not operations:
+            no_change = NoChange(
+                root_action="move_product_instances",
+                message="The requested move is already satisfied by the baseline.",
+            )
             return {
-                "result": NoChange(
-                    root_action="move_product_instances",
-                    message="The requested move is already satisfied by the baseline.",
-                ).model_dump(mode="json")
+                "result": no_change.model_dump(mode="json"),
+                "messages": [state["message"], no_change.message],
             }
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
@@ -410,11 +447,13 @@ def build_design_conversation(
         baseline = StudioDesignDocument.model_validate(state["baseline"])
         if baseline.entities:
             # new_design requires an empty room; a furnished baseline is out of slice.
+            unsupported_result = Unsupported(
+                message="A new design requires an empty room, but this baseline already "
+                "contains product instances.",
+            )
             return {
-                "result": Unsupported(
-                    message="A new design requires an empty room, but this baseline already "
-                    "contains product instances.",
-                ).model_dump(mode="json")
+                "result": unsupported_result.model_dump(mode="json"),
+                "messages": [state["message"], unsupported_result.message],
             }
         room = normalize_room(baseline.room.geometry)
         if isinstance(room, RoomRejection):  # defensive: prepare_turn already validated
@@ -425,6 +464,7 @@ def build_design_conversation(
         return _run_with_one_repair(
             root_action="new_design",
             failure_message="The new design could not be validated after one repair.",
+            user_message=state["message"],
             attempt=lambda repair: _attempt_new_design(
                 state, baseline, room, max_budget, repair=repair
             ),
@@ -508,11 +548,13 @@ def build_design_conversation(
 
         operations = diff_new_design_operations(baseline, candidate)
         if not operations:  # defensive: a validated, non-empty selection always adds
+            no_change = NoChange(
+                root_action="new_design",
+                message="The requested design matches the current empty room.",
+            )
             return {
-                "result": NoChange(
-                    root_action="new_design",
-                    message="The requested design matches the current empty room.",
-                ).model_dump(mode="json")
+                "result": no_change.model_dump(mode="json"),
+                "messages": [state["message"], no_change.message],
             }
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
@@ -572,10 +614,12 @@ def build_design_conversation(
         )
 
     def unsupported(state: State) -> dict[str, Any]:
+        result = Unsupported(
+            message="This request is outside the first slice or too unclear to act on safely.",
+        )
         return {
-            "result": Unsupported(
-                message="This request is outside the first slice or too unclear to act on safely.",
-            ).model_dump(mode="json")
+            "result": result.model_dump(mode="json"),
+            "messages": [state["message"], result.message],
         }
 
     def after_prepare(state: State) -> str:
