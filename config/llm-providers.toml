@@ -1,0 +1,18 @@
+# Tracked model-provider profiles: the single source of truth for the classifier and
+# Designer model. Select a profile with LIVINIT_LLM_PROFILE; an unset value uses the
+# default below. API keys are NEVER stored here — they stay in the standard provider
+# environment variables (OPENAI_API_KEY, GOOGLE_API_KEY, ANTHROPIC_API_KEY).
+
+default = "gemini"
+
+[profiles.openai]
+provider = "openai"
+model = "gpt-5.5"
+
+[profiles.gemini]
+provider = "google_genai"
+model = "gemini-3.5-flash-lite"
+
+[profiles.anthropic]
+provider = "anthropic"
+model = "claude-sonnet-4-6"

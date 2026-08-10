@@ -77,7 +77,7 @@ from livinit_agent.domain.hydration import hydrate_selected
 from livinit_agent.domain.preview import top_down_preview
 from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
 from livinit_agent.domain.validation import known_cost, validate_move, validate_new_design
-from livinit_agent.model import ModelError, StructuredModel, build_model
+from livinit_agent.model import ModelConfigError, ModelError, StructuredModel, build_model
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
@@ -100,6 +100,16 @@ class Repairable:
 
     issues: list[ValidationIssue]
     build_repair: Callable[[list[str]], Any]
+
+
+def _model_config_failed(exc: ModelConfigError) -> dict[str, Any]:
+    """A configuration / provider-initialization failure crosses as a safe run_failed."""
+    return {
+        "result": RunFailed(
+            code="model_unavailable",
+            message=f"The model profile could not be initialized. {exc}",
+        ).model_dump(mode="json")
+    }
 
 
 def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
@@ -314,6 +324,8 @@ def build_design_conversation(
         document = StudioDesignDocument.model_validate(state["baseline"])
         try:
             action = classify_request(_model(), state["message"], room_summary(document))
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
         except ModelError:
             return {
                 "result": RunFailed(
@@ -334,6 +346,8 @@ def build_design_conversation(
         )
         try:
             answer = _designer().answer(request)
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
         except DesignerError as exc:
             return _designer_run_failed(exc, "The designer could not produce an answer.")
         return {
@@ -386,6 +400,8 @@ def build_design_conversation(
         )
         try:
             proposal = _designer().propose_move(request)
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
         except DesignerError as exc:
             return _designer_run_failed(exc, "The designer could not produce a move proposal.")
 
@@ -504,6 +520,8 @@ def build_design_conversation(
         )
         try:
             proposal = _designer().propose_new_design(request)
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
         except DesignerError as exc:
             return _designer_run_failed(
                 exc, "The designer could not produce a new design proposal."

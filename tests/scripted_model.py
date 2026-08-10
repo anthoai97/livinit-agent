@@ -15,7 +15,6 @@ from pydantic import BaseModel
 from livinit_agent.designer import (
     AnswerRequest,
     DesignAnswer,
-    DesignerError,
     MoveProposal,
     MoveRequest,
     NewDesignProposal,
@@ -52,10 +51,12 @@ class ScriptedStructuredModel:
 
 
 class ScriptedDesigner:
-    """A scripted Designer returning canned outputs, or raising a DesignerError.
+    """A scripted Designer returning canned outputs, or raising an injected error.
 
     ``move`` may be a single MoveProposal or a sequence consumed one per call (so the
-    repair loop in ticket 05 can script a first and a replacement proposal).
+    repair loop in ticket 05 can script a first and a replacement proposal). ``raises``
+    accepts any exception (e.g. a DesignerError or a ModelConfigError) to exercise the
+    graph's failure boundaries.
     """
 
     def __init__(
@@ -64,7 +65,7 @@ class ScriptedDesigner:
         answer: DesignAnswer | None = None,
         move: MoveProposal | Sequence[MoveProposal] | None = None,
         new_design: NewDesignProposal | Sequence[NewDesignProposal] | None = None,
-        raises: DesignerError | None = None,
+        raises: Exception | None = None,
     ) -> None:
         self._answer = answer
         if move is None:

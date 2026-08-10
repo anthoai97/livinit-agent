@@ -35,11 +35,30 @@ Create an uncommitted `.env`:
 ```dotenv
 LANGSMITH_API_KEY=lsv2...
 LANGSMITH_TRACING=false
-GEMINI_API_KEY=...
-LIVINIT_MODEL=google_genai:gemini-3.5-flash-lite
+LIVINIT_LLM_PROFILE=gemini
+OPENAI_API_KEY=sk-...
+GOOGLE_API_KEY=...
+ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 `LANGSMITH_TRACING=false` keeps trace data from leaving the local server. Never commit `.env` or credentials.
+
+## Model provider profiles
+
+The tracked `config/llm-providers.toml` is the single source of truth for the classifier and Designer model. It defines the `openai`, `gemini`, and `anthropic` profiles, their provider-qualified model identifiers, and the default profile (`gemini`).
+
+- Select a profile with `LIVINIT_LLM_PROFILE=<openai|gemini|anthropic>`; leaving it unset uses the file default.
+- Credentials are never stored in the file. Set only the standard provider variable for your profile: `OPENAI_API_KEY`, `GOOGLE_API_KEY`, or `ANTHROPIC_API_KEY`.
+- Provider integration packages (`langchain-openai`, `langchain-google-genai`, `langchain-anthropic`) load lazily, so importing the graph and running the deterministic tests need no credentials and never initialize an unselected provider.
+- An unknown profile, a malformed config file, or a provider-initialization failure surfaces as a stable `run_failed` (`model_unavailable`) with an actionable operator message.
+
+Opt-in structured-output smoke check for a provider (requires that provider's credential):
+
+```shell
+LIVINIT_LLM_PROFILE=gemini    python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
+LIVINIT_LLM_PROFILE=openai    python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
+LIVINIT_LLM_PROFILE=anthropic python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
+```
 
 ## Graph registration
 
