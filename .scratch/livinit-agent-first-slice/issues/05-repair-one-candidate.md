@@ -4,11 +4,11 @@
 
 **Blocked by:** 04 — Move Product Instances with replay-verified operations.
 
-**Status:** ready-for-agent
+**Status:** done — 080ca26, 532332e (branch feat/first-slice-deterministic-core)
 
-- [ ] All deterministic issues and the prior proposal are returned to the same Designer for one complete replacement proposal.
-- [ ] The replacement is freshly constructed, factually validated, diffed once, and replay-verified when eligible.
-- [ ] A second factual failure or Candidate Size Issue returns `candidate_failed` with the final issues and no Proposed Operation Batch.
-- [ ] More than 50 operations is represented as a Candidate Size Issue rather than a Validation Issue.
-- [ ] Unsupported operation types, diff exceptions, replay mismatches, and infrastructure failures never invoke or consume Designer repair.
-- [ ] Scripted-model tests prove the complete run remains within the documented model- and Product-tool budgets.
+- [x] All deterministic issues and the prior proposal are returned to the same Designer for one complete replacement proposal.
+- [x] The replacement is freshly constructed, factually validated, diffed once, and replay-verified when eligible.
+- [x] A second factual failure or Candidate Size Issue returns `candidate_failed` with the final issues and no Proposed Operation Batch.
+- [x] More than 50 operations is represented as a Candidate Size Issue rather than a Validation Issue.
+- [x] Unsupported operation types, diff exceptions, replay mismatches, and infrastructure failures never invoke or consume Designer repair.
+- [x] Scripted-model tests prove the complete run remains within the documented model- and Product-tool budgets.

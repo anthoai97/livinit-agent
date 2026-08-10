@@ -4,10 +4,10 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** done — 56ce02c, 532332e (branch feat/first-slice-deterministic-core)
 
-- [ ] The project installs and exposes a registered Design Conversation graph through Agent Server.
-- [ ] Pydantic models validate the caller input, terminal-result union, Product facts, and all eight public Studio Operation shapes.
-- [ ] A malformed document or non-rectangular Room returns `invalid_input` without invoking a model or producing Studio Operations.
-- [ ] Room normalization and the canonical Baseline Design digest are deterministic and covered by focused tests.
-- [ ] Local credentials and Agent Server checkpoint data are ignored by version control.
+- [x] The project installs and exposes a registered Design Conversation graph through Agent Server.
+- [x] Pydantic models validate the caller input, terminal-result union, Product facts, and all eight public Studio Operation shapes.
+- [x] A malformed document or non-rectangular Room returns `invalid_input` without invoking a model or producing Studio Operations.
+- [x] Room normalization and the canonical Baseline Design digest are deterministic and covered by focused tests.
+- [x] Local credentials and Agent Server checkpoint data are ignored by version control.

@@ -4,10 +4,10 @@
 
 **Blocked by:** 01 — Reject invalid Baseline Designs through the Module.
 
-**Status:** ready-for-agent
+**Status:** done — ce1490c (branch feat/first-slice-deterministic-core)
 
-- [ ] The constrained classifier can return only `new_design`, `move_product_instances`, `design_question`, or `unsupported_or_unclear`.
-- [ ] Unsupported or ambiguous requests terminate as `unsupported` with no Proposed Operation Batch.
-- [ ] LangGraph, rather than model output, deterministically selects the next branch.
-- [ ] The classifier performs no Product selection, placement, Validation, or Studio Operation construction.
-- [ ] Scripted-model tests prove the unsupported path uses at most one provider model request.
+- [x] The constrained classifier can return only `new_design`, `move_product_instances`, `design_question`, or `unsupported_or_unclear`.
+- [x] Unsupported or ambiguous requests terminate as `unsupported` with no Proposed Operation Batch.
+- [x] LangGraph, rather than model output, deterministically selects the next branch.
+- [x] The classifier performs no Product selection, placement, Validation, or Studio Operation construction.
+- [x] Scripted-model tests prove the unsupported path uses at most one provider model request.

@@ -4,11 +4,11 @@
 
 **Blocked by:** 03 — Answer Design questions with bounded conversation context.
 
-**Status:** ready-for-agent
+**Status:** done — de8929f, 532332e (branch feat/first-slice-deterministic-core)
 
-- [ ] `MoveProposal` accepts only existing target Product Instance identities and replacement transforms.
-- [ ] Candidate construction copies the Baseline Design and changes only requested existing targets.
-- [ ] Factual Validation checks completeness, Room bounds, Product collision, door clearance, and preserved Product and budget facts.
-- [ ] One deterministic diff produces only enabled `asset_transform` operations and code owns all batch and operation identities.
-- [ ] Replaying the exact diff result reproduces the Candidate Design before `validated_candidate` is returned.
-- [ ] A zero-operation diff returns `no_change`, while an unsupported operation, diff exception, or replay mismatch returns `run_failed` without operations.
+- [x] `MoveProposal` accepts only existing target Product Instance identities and replacement transforms.
+- [x] Candidate construction copies the Baseline Design and changes only requested existing targets.
+- [x] Factual Validation checks completeness, Room bounds, Product collision, door clearance, and preserved Product and budget facts.
+- [x] One deterministic diff produces only enabled `asset_transform` operations and code owns all batch and operation identities.
+- [x] Replaying the exact diff result reproduces the Candidate Design before `validated_candidate` is returned.
+- [x] A zero-operation diff returns `no_change`, while an unsupported operation, diff exception, or replay mismatch returns `run_failed` without operations.

@@ -4,10 +4,10 @@
 
 **Blocked by:** 02 — Classify and safely reject unsupported requests.
 
-**Status:** ready-for-agent
+**Status:** done — 1d35ed2 (branch feat/first-slice-deterministic-core)
 
-- [ ] One Designer harness returns a typed `DesignAnswer` for `design_question`.
-- [ ] The Designer sees the current request, relevant Baseline Design evidence, and an explicitly bounded projection of earlier user-visible messages.
-- [ ] The result references the evidence used and contains no Proposed Operation Batch.
-- [ ] Model and Product-tool transcripts do not become authoritative Design evidence or application-owned thread State.
-- [ ] Model- and tool-call limits terminate safely as `run_failed` without a partial answer or Candidate Design.
+- [x] One Designer harness returns a typed `DesignAnswer` for `design_question`.
+- [x] The Designer sees the current request, relevant Baseline Design evidence, and an explicitly bounded projection of earlier user-visible messages.
+- [x] The result references the evidence used and contains no Proposed Operation Batch.
+- [x] Model and Product-tool transcripts do not become authoritative Design evidence or application-owned thread State.
+- [x] Model- and tool-call limits terminate safely as `run_failed` without a partial answer or Candidate Design.
