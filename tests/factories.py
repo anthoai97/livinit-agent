@@ -9,6 +9,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from livinit_agent.catalog import CatalogRecord, InMemoryCatalog
+
 
 def rectangular_geometry(
     width: float = 4.0,
@@ -110,3 +112,62 @@ def studio_document(
 
 def furnished_document(entity_id: str = "ent-1", **kwargs: Any) -> dict[str, Any]:
     return studio_document(entities={entity_id: design_entity()}, **kwargs)
+
+
+def catalog_records() -> list[CatalogRecord]:
+    """A small, deterministic catalog: two eligible Products plus two ineligible ones."""
+    return [
+        CatalogRecord(
+            product_id="p-sofa",
+            name="Two-Seat Sofa",
+            model_ref="model://sofa",
+            width=2.0,
+            depth=0.9,
+            height=0.8,
+            category="sofa",
+            price_amount="499.00",
+            currency="USD",
+            keywords=("sofa", "seating", "couch"),
+        ),
+        CatalogRecord(
+            product_id="p-rug",
+            name="Wool Rug",
+            model_ref="model://rug",
+            width=1.6,
+            depth=1.0,
+            height=0.02,
+            category="rug",
+            price_amount="120.00",
+            currency="USD",
+            keywords=("rug", "floor"),
+        ),
+        CatalogRecord(  # ineligible: dead-linked (empty model_ref)
+            product_id="p-broken",
+            name="Broken Lamp",
+            model_ref="",
+            width=0.3,
+            depth=0.3,
+            height=1.4,
+            category="lamp",
+            price_amount="60.00",
+            currency="USD",
+            keywords=("lamp", "light"),
+        ),
+        CatalogRecord(  # ineligible: deleted
+            product_id="p-deleted",
+            name="Retired Chair",
+            model_ref="model://chair",
+            width=0.6,
+            depth=0.6,
+            height=0.9,
+            category="chair",
+            price_amount="90.00",
+            currency="USD",
+            keywords=("chair", "seating"),
+            deleted=True,
+        ),
+    ]
+
+
+def in_memory_catalog() -> InMemoryCatalog:
+    return InMemoryCatalog(catalog_records())

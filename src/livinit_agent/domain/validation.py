@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 
 from livinit_agent.contracts.io import KnownCost, ValidationIssue, ValidationReport
 from livinit_agent.contracts.studio import DesignEntity, StudioDesignDocument
-from livinit_agent.designer import MoveProposal
+from livinit_agent.designer import MoveProposal, NewDesignProposal
 from livinit_agent.domain.geometry import (
     AREA_EPSILON,
     Polygon,
@@ -182,6 +182,114 @@ MOVE_CHECKS = [
     "product_collision",
     "door_clearance",
 ]
+
+
+NEW_DESIGN_CHECKS = [
+    # Catalog Eligibility is enforced upstream in deterministic hydration, but it is
+    # part of the new-Design factual gate, so it is disclosed here for completeness.
+    "catalog_eligibility",
+    "completeness",
+    "numeric_transform",
+    "room_bounds",
+    "product_collision",
+    "door_clearance",
+    "budget",
+]
+
+
+def _completeness_issues(proposal: NewDesignProposal) -> list[ValidationIssue]:
+    """Non-empty selection, and exactly one placement per selected quantity."""
+    issues: list[ValidationIssue] = []
+    if not proposal.selections:
+        issues.append(
+            ValidationIssue(
+                rule="completeness",
+                evidence="no products selected",
+                explanation="A new design must select at least one product.",
+            )
+        )
+    for selection in proposal.selections:
+        if selection.quantity != len(selection.placements):
+            issues.append(
+                ValidationIssue(
+                    rule="completeness",
+                    identities=[selection.product_id],
+                    evidence=f"quantity {selection.quantity} != "
+                    f"{len(selection.placements)} placement(s)",
+                    explanation=f"{selection.product_id} needs exactly one placement per "
+                    "instance.",
+                )
+            )
+    return issues
+
+
+def _decimal_or_none(amount: str | None) -> Decimal | None:
+    if amount is None:
+        return None
+    try:
+        return Decimal(amount)
+    except InvalidOperation:
+        return None
+
+
+def _budget_issues(
+    candidate: StudioDesignDocument, max_budget_usd: Decimal | None
+) -> list[ValidationIssue]:
+    """Budget check. With no maximum, unknown cost is non-blocking incomplete evidence.
+
+    With a maximum, every selected Product must have a known positive USD price, and
+    the exact decimal Known Cost cannot exceed the maximum (no percentage allowance).
+    """
+    if max_budget_usd is None:
+        return []
+    issues: list[ValidationIssue] = []
+    total = Decimal("0")
+    for entity_id, entity in candidate.entities.items():
+        price = _decimal_or_none(entity.asset_snapshot.price_amount)
+        if price is None or price <= 0:
+            issues.append(
+                ValidationIssue(
+                    rule="budget",
+                    identities=[entity_id],
+                    evidence="missing or non-positive USD price",
+                    explanation=f"{entity_id} has no known positive USD price, which a "
+                    "budgeted design requires.",
+                )
+            )
+            continue
+        total += price
+    if total > max_budget_usd:
+        issues.append(
+            ValidationIssue(
+                rule="budget",
+                evidence=f"Known Cost {total} exceeds maximum {max_budget_usd}",
+                explanation="The design's Known Cost exceeds the maximum budget.",
+            )
+        )
+    return issues
+
+
+def validate_new_design(
+    baseline: StudioDesignDocument,
+    candidate: StudioDesignDocument,
+    proposal: NewDesignProposal,
+    room: NormalizedRoom,
+    max_budget_usd: Decimal | None = None,
+) -> ValidationReport:
+    """Factual Validation of a new-Design Candidate (Catalog Eligibility is upstream)."""
+    issues: list[ValidationIssue] = []
+    issues.extend(_completeness_issues(proposal))
+    issues.extend(_budget_issues(candidate, max_budget_usd))
+
+    numeric_issues = _numeric_transform_issues(candidate)
+    if numeric_issues:
+        issues.extend(numeric_issues)
+        return ValidationReport(status="fail", checks=NEW_DESIGN_CHECKS, issues=issues)
+
+    issues.extend(_geometry_issues(candidate, room))
+
+    status = "fail" if issues else "pass"
+    return ValidationReport(status=status, checks=NEW_DESIGN_CHECKS, issues=issues)
 
 
 def validate_move(

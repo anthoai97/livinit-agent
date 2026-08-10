@@ -18,6 +18,8 @@ from livinit_agent.designer import (
     DesignerError,
     MoveProposal,
     MoveRequest,
+    NewDesignProposal,
+    NewDesignRequest,
 )
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
@@ -61,6 +63,7 @@ class ScriptedDesigner:
         *,
         answer: DesignAnswer | None = None,
         move: MoveProposal | Sequence[MoveProposal] | None = None,
+        new_design: NewDesignProposal | Sequence[NewDesignProposal] | None = None,
         raises: DesignerError | None = None,
     ) -> None:
         self._answer = answer
@@ -70,9 +73,16 @@ class ScriptedDesigner:
             self._moves = [move]
         else:
             self._moves = list(move)
+        if new_design is None:
+            self._new_designs: list[NewDesignProposal] = []
+        elif isinstance(new_design, NewDesignProposal):
+            self._new_designs = [new_design]
+        else:
+            self._new_designs = list(new_design)
         self._raises = raises
         self.requests: list[AnswerRequest] = []
         self.move_requests: list[MoveRequest] = []
+        self.new_design_requests: list[NewDesignRequest] = []
 
     def answer(self, request: AnswerRequest) -> DesignAnswer:
         self.requests.append(request)
@@ -89,3 +99,11 @@ class ScriptedDesigner:
         if not self._moves:
             raise AssertionError("ScriptedDesigner ran out of scripted move proposals")
         return self._moves.pop(0)
+
+    def propose_new_design(self, request: NewDesignRequest) -> NewDesignProposal:
+        self.new_design_requests.append(request)
+        if self._raises is not None:
+            raise self._raises
+        if not self._new_designs:
+            raise AssertionError("ScriptedDesigner ran out of scripted new-design proposals")
+        return self._new_designs.pop(0)

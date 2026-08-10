@@ -12,6 +12,7 @@ tool-call limit breach surfaces as ``DesignerLimitError``; the graph maps any
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Protocol, TypeVar
 
 from langchain.agents import create_agent
@@ -20,8 +21,10 @@ from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededE
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
+from livinit_agent.catalog import ProductCatalog
 from livinit_agent.contracts.studio import Vec3
 
 MODEL_RUN_LIMIT = 3
@@ -117,10 +120,60 @@ class MoveRequest(BaseModel):
     repair: RepairContext | None = None
 
 
+class Placement(BaseModel):
+    """One placement for one proposed Product Instance (identities are minted later)."""
+
+    position: Vec3 = Field(description="Instance centre (x, y, z) in metres.")
+    rotation: Vec3 | None = Field(default=None, description="Euler rotation; yaw is z, radians.")
+    scale: Vec3 | None = Field(default=None, description="Per-axis scale; defaults to (1, 1, 1).")
+
+
+class SelectedProduct(BaseModel):
+    """A catalog Product the Designer selected, with quantity, purpose, and placements."""
+
+    product_id: str = Field(description="A catalog Product id returned by your Product tools.")
+    quantity: int = Field(ge=1, description="How many instances of this product to place.")
+    purpose: str = Field(description="Why this product belongs in the design.")
+    placements: list[Placement] = Field(
+        default_factory=list,
+        description="One placement per instance; the count must equal quantity.",
+    )
+
+
+class NewDesignProposal(BaseModel):
+    """The Designer's new-Design proposal. It mints no Product Instance/operation ids."""
+
+    design_direction: str = Field(description="The overall design direction for the room.")
+    selections: list[SelectedProduct] = Field(default_factory=list)
+    assumptions: list[str] = Field(
+        default_factory=list,
+        description="Assumptions made and Soft Preference trade-offs taken.",
+    )
+
+
+class NewDesignRepairContext(BaseModel):
+    """The one repair invocation returns the prior selections and all deterministic issues."""
+
+    prior_selections: list[SelectedProduct] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)
+
+
+class NewDesignRequest(BaseModel):
+    """Bounded, model-visible context for a new Design (with optional repair context)."""
+
+    message: str
+    room_summary: str
+    max_budget_usd: str | None = None
+    recent_messages: list[str] = Field(default_factory=list)
+    repair: NewDesignRepairContext | None = None
+
+
 class Designer(Protocol):
     def answer(self, request: AnswerRequest) -> DesignAnswer: ...
 
     def propose_move(self, request: MoveRequest) -> MoveProposal: ...
+
+    def propose_new_design(self, request: NewDesignRequest) -> NewDesignProposal: ...
 
 
 _ANSWER_SYSTEM_PROMPT = (
@@ -134,6 +187,18 @@ _MOVE_SYSTEM_PROMPT = (
     "whose entity_id is listed among the existing instances, each with its new "
     "transform. Do not add, remove, or replace products, change materials or the "
     "room, or produce operations."
+)
+
+_NEW_DESIGN_SYSTEM_PROMPT = (
+    "You design a room from scratch in an empty space. Use the product tools to "
+    "search the catalog and inspect candidate products, then propose a design that "
+    "selects only product ids your tools returned. For each selection give a "
+    "quantity, a purpose, and exactly one placement per instance (position in "
+    "metres; origin at the bottom-left floor corner). Keep every product inside the "
+    "room, avoid overlaps between solid products, and keep doorways clear. Do not "
+    "invent product ids, set or trust prices or dimensions, create ids of your own, "
+    "or produce operations — deterministic code hydrates every product, mints ids, "
+    "and builds the design."
 )
 
 
@@ -156,6 +221,23 @@ def _render_answer_prompt(request: AnswerRequest) -> str:
         history = "\n".join(f"- {message}" for message in request.recent_messages)
         parts.append(f"Earlier user-visible messages:\n{history}")
     parts.append(f"Question: {request.message}")
+    return "\n\n".join(parts)
+
+
+def _render_new_design_prompt(request: NewDesignRequest) -> str:
+    parts = [f"Empty room: {request.room_summary}"]
+    if request.max_budget_usd is not None:
+        parts.append(f"Maximum budget: {request.max_budget_usd} USD")
+    if request.recent_messages:
+        history = "\n".join(f"- {message}" for message in request.recent_messages)
+        parts.append(f"Earlier user-visible messages:\n{history}")
+    if request.repair is not None:
+        issues = "\n".join(f"- {issue}" for issue in request.repair.issues)
+        parts.append(
+            "Your previous proposal was rejected. Propose one complete replacement that "
+            f"resolves every problem:\n{issues or '- (none provided)'}"
+        )
+    parts.append(f"Brief: {request.message}")
     return "\n\n".join(parts)
 
 
@@ -182,13 +264,52 @@ def _render_move_prompt(request: MoveRequest) -> str:
     return "\n\n".join(parts)
 
 
+def build_product_tools(catalog: ProductCatalog) -> list[Any]:
+    """Build the Designer's Product tools over one catalog (compact facts only)."""
+
+    @tool
+    def search_products(
+        query: str,
+        max_price_usd: float | None = None,
+        max_width: float | None = None,
+        max_depth: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search the product catalog for eligible products matching a description.
+
+        Returns a bounded list of compact product facts (id, name, category,
+        dimensions in metres, price). Optionally filter by maximum USD price and by
+        maximum width and depth in metres.
+        """
+        price = Decimal(str(max_price_usd)) if max_price_usd is not None else None
+        results = catalog.search(
+            query, max_price_usd=price, max_width=max_width, max_depth=max_depth
+        )
+        return [product.model_dump(mode="json") for product in results]
+
+    @tool
+    def get_product_details(product_id: str) -> dict[str, Any] | None:
+        """Fetch compact facts for one product id returned by search_products."""
+        product = catalog.get_details(product_id)
+        return product.model_dump(mode="json") if product is not None else None
+
+    return [search_products, get_product_details]
+
+
 class LangChainDesigner:
     """Runtime Designer backed by one LangChain ``create_agent`` per task."""
 
-    def __init__(self, model: BaseChatModel) -> None:
+    def __init__(self, model: BaseChatModel, catalog: ProductCatalog) -> None:
         self._model = model
+        self._product_tools = build_product_tools(catalog)
 
-    def _run(self, system_prompt: str, response_format: type[_R], prompt_text: str) -> _R:
+    def _run(
+        self,
+        system_prompt: str,
+        response_format: type[_R],
+        prompt_text: str,
+        *,
+        tools: list[Any] | None = None,
+    ) -> _R:
         # list[Any] accommodates LangChain's invariant middleware generics.
         middleware: list[Any] = [
             ModelCallLimitMiddleware(run_limit=MODEL_RUN_LIMIT, exit_behavior="error"),
@@ -196,7 +317,7 @@ class LangChainDesigner:
         ]
         agent = create_agent(
             model=self._model,
-            tools=[],
+            tools=tools or [],
             system_prompt=system_prompt,
             response_format=response_format,
             middleware=middleware,
@@ -219,9 +340,17 @@ class LangChainDesigner:
     def propose_move(self, request: MoveRequest) -> MoveProposal:
         return self._run(_MOVE_SYSTEM_PROMPT, MoveProposal, _render_move_prompt(request))
 
+    def propose_new_design(self, request: NewDesignRequest) -> NewDesignProposal:
+        return self._run(
+            _NEW_DESIGN_SYSTEM_PROMPT,
+            NewDesignProposal,
+            _render_new_design_prompt(request),
+            tools=self._product_tools,
+        )
 
-def build_designer() -> Designer:
+
+def build_designer(catalog: ProductCatalog) -> Designer:
     """Build the configured runtime Designer (imports the provider lazily)."""
     from livinit_agent.model import build_chat_model
 
-    return LangChainDesigner(build_chat_model())
+    return LangChainDesigner(build_chat_model(), catalog)

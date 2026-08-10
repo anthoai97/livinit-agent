@@ -34,19 +34,6 @@ def test_unsupported_request_returns_unsupported_with_one_model_request() -> Non
     assert model.request_count == 1
 
 
-def test_recognized_but_unimplemented_action_is_provisional() -> None:
-    # new_design has no handler until ticket 06, so it still lands on not_implemented.
-    model = ScriptedStructuredModel([Classification(action="new_design")])
-
-    result = _run(
-        {"message": "design a whole room", "baseline": studio_document(), "baseline_revision": 0},
-        model,
-    )
-
-    assert result["result"] == "run_failed"
-    assert result["code"] == "not_implemented"
-
-
 def test_classifier_failure_returns_run_failed_without_escaping() -> None:
     # A provider/invocation/structured-output failure surfaces as ModelError at the
     # seam; the graph maps it to a stable run_failed and produces no partial result.
