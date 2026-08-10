@@ -39,7 +39,8 @@ The eight Studio Operation schemas remain compatibility constraints, but the fir
 The LangGraph Agent Server is the only prototype runtime surface:
 
 ```shell
-uv run langgraph dev
+conda activate livinit
+langgraph dev
 ```
 
 Follow [LangGraph Studio: Set up local Agent Server](https://docs.langchain.com/oss/python/langgraph/studio#set-up-local-agent-server) and [DEVELOPMENT.md](docs/DEVELOPMENT.md).

@@ -12,6 +12,8 @@ Prove the smallest valuable browser-to-agent workflow:
 4. Answer a question about the current Design.
 5. Reject unsupported or unsafe requests without changing the Design.
 6. Preserve conversation continuity across a process restart.
+7. Select OpenAI, Google Gemini, or Anthropic Claude from one tracked model-profile configuration
+   without changing Agent code.
 
 The prototype proves the deep Design Conversation Module, deterministic factual checks, Product hydration, granular Studio Operations, and LangGraph thread persistence. It does not implement the complete long-term product workflow.
 
@@ -109,7 +111,9 @@ Pydantic input, output, Product, and Studio Operation models become the executab
 
 ## Designer
 
-Use one LangChain `create_agent` with one model configuration, bounded context, Product tools, and task-specific structured output.
+Use one LangChain `create_agent` with one process-wide selected model profile, bounded context,
+Product tools, and task-specific structured output. The classifier and Designer use the same
+selected profile.
 
 Apply `ModelCallLimitMiddleware(run_limit=3, exit_behavior="error")` and a global `ToolCallLimitMiddleware(run_limit=6, exit_behavior="error")`. A limit failure returns `run_failed` and never yields a partial Candidate.
 
@@ -167,8 +171,9 @@ The operation diff runs once per factually valid Candidate and its result is reu
 
 ## Runtime
 
-- Python 3.11.
-- One configurable model, initially Google GenAI/Gemini.
+- Python 3.13.14 in the `livinit` Conda environment.
+- One process-wide model profile selected from tracked OpenAI, Google Gemini, and Anthropic Claude
+  configuration; Gemini is the default.
 - LangGraph Agent Server and LangSmith Studio as the only prototype runtime surface.
 - No custom FastAPI or SSE transport.
 - Agent Server-managed persistence under `.langgraph_api` for local server runs.
@@ -184,6 +189,7 @@ Official framework references:
 - [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
 - [LangGraph local Agent Server](https://docs.langchain.com/oss/python/langgraph/studio#set-up-local-agent-server)
 - [Local development-server data storage](https://docs.langchain.com/langsmith/data-storage-and-privacy#in-memory-development-server)
+- [Model providers and provider-qualified names](https://docs.langchain.com/oss/python/concepts/providers-and-models)
 
 ## Acceptance scenarios
 
@@ -210,6 +216,9 @@ Required scenarios:
 17. Classifier and Designer runs stop at their documented model and Product-tool budgets.
 18. Product Instance, batch, and operation IDs are never model-generated; replay and delivery retries reuse the created IDs.
 19. An unsupported diff type, diff exception, or replay mismatch returns `run_failed` without invoking Designer repair.
+20. OpenAI, Gemini, and Anthropic profiles resolve through the same model-construction seam; profile
+    selection and configuration failures are covered without requiring live credentials in the
+    deterministic suite.
 
 ## Implementation order
 
@@ -221,7 +230,9 @@ Required scenarios:
 6. **Graph:** classifier and four deterministic branches with minimal thread State.
 7. **Persistence:** Agent Server restart test using its `.langgraph_api` data; direct graph tests use `InMemorySaver`.
 8. **Presentation:** optional non-blocking top-down Preview over the verified Candidate.
-9. **Live smoke:** one new Design and one move using the configured model and real catalog.
+9. **Model configuration:** tracked OpenAI, Gemini, and Anthropic profiles through the shared model
+   seam, with deterministic selection and failure tests.
+10. **Live smoke:** one new Design and one move using the selected model profile and real catalog.
 
 Each step is complete only when its observable contract tests pass. Product replacement begins only after the first slice passes end to end.
 

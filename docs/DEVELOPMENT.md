@@ -6,8 +6,8 @@ Official setup: [LangGraph Studio — Set up local Agent Server](https://docs.la
 
 ## Prerequisites
 
-- Python 3.11 or newer.
-- `uv`.
+- Conda.
+- A Conda environment named `livinit` running Python 3.13.14.
 - Project dependencies installed from `pyproject.toml`.
 - `langgraph-cli[inmem]` as a development dependency.
 - LangSmith API key for Studio connectivity.
@@ -16,6 +16,19 @@ Official setup: [LangGraph Studio — Set up local Agent Server](https://docs.la
 Deterministic tests require no LangSmith or model credentials.
 
 ## Environment
+
+Create and activate the development environment, then install the project and its development
+dependencies:
+
+```shell
+conda create --name livinit python=3.13.14
+conda activate livinit
+python --version
+python -m pip install --editable '.[dev]'
+```
+
+The version check should report `Python 3.13.14`. For subsequent sessions, only
+`conda activate livinit` is required before running project commands.
 
 Create an uncommitted `.env`:
 
@@ -47,8 +60,8 @@ The exported `graph` is compiled without an application checkpointer; Agent Serv
 ## Run
 
 ```shell
-uv sync --dev
-uv run langgraph dev
+conda activate livinit
+langgraph dev
 ```
 
 Expected endpoints:
@@ -56,7 +69,7 @@ Expected endpoints:
 - Agent Server: `http://127.0.0.1:2024`
 - Studio: `https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024`
 
-Use `uv run langgraph dev --tunnel` for Safari or networks that block localhost Studio connections.
+Use `langgraph dev --tunnel` for Safari or networks that block localhost Studio connections.
 
 `langgraph dev` stores local checkpoint and memory data under `.langgraph_api` in the working directory. Keep that generated directory uncommitted. The persistence integration test starts the server in an isolated working directory, creates and invokes a thread, stops the process, restarts it without deleting `.langgraph_api`, and continues the same thread.
 
