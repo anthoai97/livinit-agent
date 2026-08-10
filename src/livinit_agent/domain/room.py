@@ -5,10 +5,12 @@ bottom-left finished-floor corner (see ``docs/VALIDATION.md``). Equivalent cycli
 and reversed vertex orderings normalize to the same canonical Room; any other
 polygon is *unsupported* rather than silently converted.
 
-Scope note: opening *placement* checks (on-wall within 1 mm, fits the wall
-interval) depend on the wall-key convention owned by the spatial geometry work in
-ticket 04 (ported from ``livinit_pipeline`` per ``docs/REFERENCE.md``). This module
-validates opening *dimensions* here and defers placement to that ticket.
+Every door or window must have positive finite dimensions, lie on a wall within
+1 mm, and fit within that wall's interval (``docs/VALIDATION.md``); invalid trusted
+geometry fails here, before the Designer runs. The wall an opening lies on is
+inferred from its centre (the convention proven in ``livinit_pipeline`` per
+``docs/REFERENCE.md``); ``surface_key`` is carried on the wire contract but not yet
+treated as authoritative pending a documented key-to-edge mapping.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from dataclasses import dataclass
 from livinit_agent.contracts.studio import DoorOpening, RoomGeometry, Vec2, WindowOpening
 
 _EPS = 1e-6
+_WALL_TOLERANCE = 0.001  # 1 mm: an opening must lie on a wall within this.
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,23 @@ def _is_canonical_rectangle(vertices: list[Vec2], corners: tuple[Vec2, Vec2, Vec
     return True
 
 
+def _opening_placed_on_wall(
+    center: Vec2, opening_width: float, room_width: float, room_depth: float
+) -> bool:
+    """True when the opening lies on a wall (within 1 mm) and fits its interval."""
+    cx, cy = center
+    distances = {"left": cx, "right": room_width - cx, "bottom": cy, "top": room_depth - cy}
+    wall = min(distances, key=lambda name: distances[name])
+    if distances[wall] > _WALL_TOLERANCE:
+        return False  # not on any wall
+    half = opening_width / 2
+    if wall in ("bottom", "top"):
+        low, high = cx - half, cx + half
+        return low >= -_WALL_TOLERANCE and high <= room_width + _WALL_TOLERANCE
+    low, high = cy - half, cy + half
+    return low >= -_WALL_TOLERANCE and high <= room_depth + _WALL_TOLERANCE
+
+
 def normalize_room(geometry: RoomGeometry) -> RoomNormalization:
     """Normalize trusted room geometry, or reject it with a stable code."""
     width, depth = geometry.room_area
@@ -111,6 +131,11 @@ def normalize_room(geometry: RoomGeometry) -> RoomNormalization:
             return RoomRejection(
                 "invalid_opening",
                 f"Opening {opening.id} must have positive, finite dimensions.",
+            )
+        if not _opening_placed_on_wall(opening.center, opening.width, width, depth):
+            return RoomRejection(
+                "invalid_opening",
+                f"Opening {opening.id} must lie on a wall and fit within it.",
             )
 
     return NormalizedRoom(

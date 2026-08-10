@@ -8,8 +8,24 @@ model-provided preservation claims carry no authority.
 
 from __future__ import annotations
 
-from livinit_agent.contracts.studio import StudioDesignDocument
+from livinit_agent.contracts.studio import AssetTransform, StudioDesignDocument, Vec3
 from livinit_agent.designer import MoveProposal
+
+
+def apply_transform(
+    transform: AssetTransform,
+    *,
+    position: Vec3 | None,
+    rotation: Vec3 | None,
+    scale: Vec3 | None,
+) -> None:
+    """Overwrite only the provided transform components in place."""
+    if position is not None:
+        transform.position = position
+    if rotation is not None:
+        transform.rotation = rotation
+    if scale is not None:
+        transform.scale = scale
 
 
 def build_move_candidate(
@@ -21,10 +37,10 @@ def build_move_candidate(
         if entity is None:
             # Unknown target: left unchanged here; flagged by factual Validation.
             continue
-        if target.position is not None:
-            entity.transform.position = target.position
-        if target.rotation is not None:
-            entity.transform.rotation = target.rotation
-        if target.scale is not None:
-            entity.transform.scale = target.scale
+        apply_transform(
+            entity.transform,
+            position=target.position,
+            rotation=target.rotation,
+            scale=target.scale,
+        )
     return candidate

@@ -15,6 +15,7 @@ import uuid
 
 from livinit_agent.contracts.operations import AssetTransformOperation, StudioOperation
 from livinit_agent.contracts.studio import StudioDesignDocument
+from livinit_agent.domain.candidate import apply_transform
 
 
 class UnsupportedOperationError(Exception):
@@ -59,12 +60,12 @@ def apply_operations(
                 raise UnsupportedOperationError(
                     f"asset_transform targets unknown entity {operation.entity_id}"
                 )
-            if operation.position is not None:
-                entity.transform.position = operation.position
-            if operation.rotation is not None:
-                entity.transform.rotation = operation.rotation
-            if operation.scale is not None:
-                entity.transform.scale = operation.scale
+            apply_transform(
+                entity.transform,
+                position=operation.position,
+                rotation=operation.rotation,
+                scale=operation.scale,
+            )
         else:
             raise UnsupportedOperationError(operation.type)
     return document

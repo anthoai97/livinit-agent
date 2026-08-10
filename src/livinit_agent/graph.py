@@ -83,6 +83,28 @@ class Repairable:
     issues: list[ValidationIssue] = field(default_factory=list)
 
 
+def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
+    """Map any Designer failure to a safe run_failed (a limit gets its own code)."""
+    if isinstance(exc, DesignerLimitError):
+        return {
+            "result": RunFailed(
+                code="model_or_tool_limit",
+                message="The designer exceeded its model- or tool-call budget.",
+            ).model_dump(mode="json")
+        }
+    return {"result": RunFailed(code="designer_failed", message=detail).model_dump(mode="json")}
+
+
+def _render_issue(issue: ValidationIssue) -> str:
+    """A complete, model-visible rendering of one deterministic issue for repair."""
+    parts = [f"{issue.rule}: {issue.explanation}"]
+    if issue.identities:
+        parts.append(f"(affects {', '.join(issue.identities)})")
+    if issue.evidence:
+        parts.append(f"[evidence: {issue.evidence}]")
+    return " ".join(parts)
+
+
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
     return (existing or []) + list(new)
 
@@ -163,20 +185,8 @@ def build_design_conversation(
         )
         try:
             answer = _designer().answer(request)
-        except DesignerLimitError:
-            return {
-                "result": RunFailed(
-                    code="model_or_tool_limit",
-                    message="The designer exceeded its model- or tool-call budget.",
-                ).model_dump(mode="json")
-            }
-        except DesignerError:
-            return {
-                "result": RunFailed(
-                    code="designer_failed",
-                    message="The designer could not produce an answer.",
-                ).model_dump(mode="json")
-            }
+        except DesignerError as exc:
+            return _designer_run_failed(exc, "The designer could not produce an answer.")
         return {
             "result": Answer(message=answer.answer, evidence=answer.evidence).model_dump(
                 mode="json"
@@ -199,7 +209,7 @@ def build_design_conversation(
         # One repair: return the prior proposal and every deterministic issue.
         repair = RepairContext(
             prior_targets=first.prior_targets,
-            issues=[issue.explanation for issue in first.issues],
+            issues=[_render_issue(issue) for issue in first.issues],
         )
         second = _attempt_move(state, baseline, room, repair=repair)
         if isinstance(second, dict):
@@ -239,20 +249,8 @@ def build_design_conversation(
         )
         try:
             proposal = _designer().propose_move(request)
-        except DesignerLimitError:
-            return {
-                "result": RunFailed(
-                    code="model_or_tool_limit",
-                    message="The designer exceeded its model- or tool-call budget.",
-                ).model_dump(mode="json")
-            }
-        except DesignerError:
-            return {
-                "result": RunFailed(
-                    code="designer_failed",
-                    message="The designer could not produce a move proposal.",
-                ).model_dump(mode="json")
-            }
+        except DesignerError as exc:
+            return _designer_run_failed(exc, "The designer could not produce a move proposal.")
 
         return _evaluate_candidate(state, baseline, room, proposal)
 

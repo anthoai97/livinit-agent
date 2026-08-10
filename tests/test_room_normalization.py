@@ -81,3 +81,21 @@ def test_opening_with_non_positive_dimension_is_rejected() -> None:
     result = normalize_room(_geometry(room_doors=[door(width=0.0)]))
     assert isinstance(result, RoomRejection)
     assert result.code == "invalid_opening"
+
+
+def test_door_on_the_wall_is_accepted() -> None:
+    result = normalize_room(_geometry(room_doors=[door(center=(2.0, 0.0), width=0.9)]))
+    assert isinstance(result, NormalizedRoom)
+
+
+def test_door_off_any_wall_is_rejected() -> None:
+    result = normalize_room(_geometry(room_doors=[door(center=(2.0, 0.5), width=0.9)]))
+    assert isinstance(result, RoomRejection)
+    assert result.code == "invalid_opening"
+
+
+def test_door_overflowing_the_wall_interval_is_rejected() -> None:
+    # Centred at x=0.3 with width 0.9 -> spans x in [-0.15, 0.75], past the corner.
+    result = normalize_room(_geometry(room_doors=[door(center=(0.3, 0.0), width=0.9)]))
+    assert isinstance(result, RoomRejection)
+    assert result.code == "invalid_opening"
