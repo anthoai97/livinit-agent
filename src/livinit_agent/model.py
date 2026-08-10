@@ -38,8 +38,8 @@ class LangChainModel:
         return cast(OutputT, structured.invoke(list(messages)))
 
 
-def build_model() -> StructuredModel:
-    """Build the configured runtime model (Gemini by default).
+def build_chat_model() -> BaseChatModel:
+    """Build the configured runtime chat model (Gemini by default).
 
     Imported lazily so that importing the graph never requires model credentials or
     the provider package; only a live model-driven run does.
@@ -47,4 +47,9 @@ def build_model() -> StructuredModel:
     from langchain.chat_models import init_chat_model
 
     model_id = os.environ.get("LIVINIT_MODEL", DEFAULT_MODEL)
-    return LangChainModel(init_chat_model(model_id))
+    return init_chat_model(model_id)
+
+
+def build_model() -> StructuredModel:
+    """Build the configured runtime ``StructuredModel`` (used by the classifier)."""
+    return LangChainModel(build_chat_model())

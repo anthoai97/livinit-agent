@@ -12,6 +12,8 @@ from typing import TypeVar
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel
 
+from livinit_agent.designer import AnswerRequest, DesignAnswer, DesignerError
+
 OutputT = TypeVar("OutputT", bound=BaseModel)
 
 
@@ -34,3 +36,25 @@ class ScriptedStructuredModel:
                 f"scripted response {type(response).__name__} is not a {schema.__name__}"
             )
         return response
+
+
+class ScriptedDesigner:
+    """A scripted Designer that returns a canned answer or raises a DesignerError."""
+
+    def __init__(
+        self,
+        *,
+        answer: DesignAnswer | None = None,
+        raises: DesignerError | None = None,
+    ) -> None:
+        self._answer = answer
+        self._raises = raises
+        self.requests: list[AnswerRequest] = []
+
+    def answer(self, request: AnswerRequest) -> DesignAnswer:
+        self.requests.append(request)
+        if self._raises is not None:
+            raise self._raises
+        if self._answer is None:
+            raise AssertionError("ScriptedDesigner has no scripted answer")
+        return self._answer
