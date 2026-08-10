@@ -175,6 +175,9 @@ NEW_DESIGN_CHECKS = [
     # Catalog Eligibility is enforced upstream in deterministic hydration, but it is
     # part of the new-Design factual gate, so it is disclosed here for completeness.
     "catalog_eligibility",
+    # Explicit first-slice Product nouns are checked upstream against the hydrated
+    # Candidate, before this geometry-focused validator runs.
+    "brief_fulfillment",
     "completeness",
     "numeric_transform",
     "room_bounds",
@@ -203,8 +206,7 @@ def _completeness_issues(proposal: NewDesignProposal) -> list[ValidationIssue]:
                     identities=[selection.product_id],
                     evidence=f"quantity {selection.quantity} != "
                     f"{len(selection.placements)} placement(s)",
-                    explanation=f"{selection.product_id} needs exactly one placement per "
-                    "instance.",
+                    explanation=f"{selection.product_id} needs exactly one placement per instance.",
                 )
             )
     return issues

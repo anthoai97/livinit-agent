@@ -11,8 +11,12 @@ from livinit_agent.classify import Classification
 from livinit_agent.designer import (
     DesignerLimitError,
     NewDesignProposal,
+    NewDesignRepairContext,
+    NewDesignRequest,
     Placement,
+    RejectedInstance,
     SelectedProduct,
+    _render_new_design_prompt,
 )
 from livinit_agent.graph import build_design_conversation
 
@@ -43,6 +47,18 @@ _VALID = _proposal()
 _OUT_OF_BOUNDS = _proposal(position=(3.9, 1.5, 0.0))  # sofa 2m wide -> past the 4m wall
 _INVENTED = _proposal(product_id="p-nope")
 _INELIGIBLE = _proposal(product_id="p-broken")
+_SOFA_AND_RUG = NewDesignProposal(
+    design_direction="a cosy seating area",
+    selections=[
+        _VALID.selections[0],
+        SelectedProduct(
+            product_id="p-rug",
+            quantity=1,
+            purpose="soft floor layer",
+            placements=[Placement(position=(2.0, 1.5, 0.0))],
+        ),
+    ],
+)
 
 
 def _run(
@@ -112,6 +128,49 @@ def test_spatially_invalid_first_proposal_is_repaired() -> None:
 
     assert result["result"] == "validated_candidate"
     assert len(designer.new_design_requests) == 2
+
+
+def test_omitted_explicit_product_type_is_repaired() -> None:
+    result, designer = _run(
+        new_design=[_VALID, _SOFA_AND_RUG],
+        message="Design a room with one sofa and one rug.",
+    )
+
+    assert result["result"] == "validated_candidate"
+    assert len(designer.new_design_requests) == 2
+    repair = designer.new_design_requests[1].repair
+    assert repair is not None
+    assert any("brief_fulfillment" in issue and "rug" in issue for issue in repair.issues)
+
+
+def test_repair_prompt_contains_prior_placements_and_validator_identity_map() -> None:
+    request = NewDesignRequest(
+        message="design a cosy room",
+        room_summary="4m x 3m rectangular room",
+        repair=NewDesignRepairContext(
+            prior_selections=_OUT_OF_BOUNDS.selections,
+            rejected_instances=[
+                RejectedInstance(
+                    entity_id="minted-instance-1",
+                    product_id="p-sofa",
+                    product_name="Two-Seat Sofa",
+                    width=2.0,
+                    depth=0.9,
+                    position=(3.9, 1.5, 0.0),
+                )
+            ],
+            issues=["room_bounds: minted-instance-1 extends outside the room"],
+        ),
+    )
+
+    prompt = _render_new_design_prompt(request)
+
+    assert "p-sofa" in prompt
+    assert "centre=(3.9, 1.5, 0.0)" in prompt
+    assert "minted-instance-1" in prompt
+    assert "2m x 0.9m" in prompt
+    assert "get_product_details" in prompt
+    assert "Recompute all placement centres from scratch" in prompt
 
 
 def test_second_invalid_proposal_returns_candidate_failed() -> None:

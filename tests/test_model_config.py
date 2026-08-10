@@ -8,8 +8,10 @@ to fail cleanly for an unknown provider without importing any provider package.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
+from langchain_core.language_models import BaseChatModel
 
 from livinit_agent.model import (
     DEFAULT_PROFILE,
@@ -32,6 +34,13 @@ model = "gemini-3.5-flash-lite"
 [profiles.anthropic]
 provider = "anthropic"
 model = "claude-sonnet-4-6"
+
+[profiles.cliproxyapi]
+provider = "openai"
+model = "gpt-5.6-terra"
+base_url = "http://127.0.0.1:8317/v1"
+api_key_env = "CLIPROXYAPI_API_KEY"
+use_responses_api = true
 """
 
 
@@ -44,11 +53,17 @@ def config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def test_shipped_config_defines_the_three_profiles() -> None:
+def test_shipped_config_defines_the_supported_profiles() -> None:
     # Guards the tracked config/llm-providers.toml (no env override).
     assert load_profile("openai").provider == "openai"
     assert load_profile("gemini").provider == "google_genai"
     assert load_profile("anthropic").provider == "anthropic"
+    proxy = load_profile("cliproxyapi")
+    assert proxy.provider == "openai"
+    assert proxy.model == "gpt-5.6-terra"
+    assert proxy.base_url == "http://127.0.0.1:8317/v1"
+    assert proxy.api_key_env == "CLIPROXYAPI_API_KEY"
+    assert proxy.use_responses_api is True
 
 
 def test_unset_profile_selects_the_default(config_file: Path) -> None:
@@ -64,6 +79,38 @@ def test_env_selects_each_profile(config_file: Path, monkeypatch: pytest.MonkeyP
     assert load_profile().provider == "openai"
     monkeypatch.setenv("LIVINIT_LLM_PROFILE", "anthropic")
     assert load_profile().provider == "anthropic"
+
+
+def test_proxy_profile_passes_its_connection_settings(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LIVINIT_LLM_PROFILE", "cliproxyapi")
+    monkeypatch.setenv("CLIPROXYAPI_API_KEY", "proxy-test-key")
+    captured: dict[str, Any] = {}
+
+    def fake_init_chat_model(model: str, **kwargs: Any) -> BaseChatModel:
+        captured["model"] = model
+        captured.update(kwargs)
+        return cast(BaseChatModel, object())
+
+    monkeypatch.setattr("langchain.chat_models.init_chat_model", fake_init_chat_model)
+
+    assert build_chat_model() is not None
+    assert captured == {
+        "model": "gpt-5.6-terra",
+        "model_provider": "openai",
+        "base_url": "http://127.0.0.1:8317/v1",
+        "api_key": "proxy-test-key",
+        "use_responses_api": True,
+    }
+
+
+def test_proxy_profile_requires_its_credential(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LIVINIT_LLM_PROFILE", "cliproxyapi")
+    with pytest.raises(ModelConfigError, match="CLIPROXYAPI_API_KEY"):
+        build_chat_model()
 
 
 def test_unknown_profile_raises_actionable_error(

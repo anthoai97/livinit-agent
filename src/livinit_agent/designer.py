@@ -151,10 +151,22 @@ class NewDesignProposal(BaseModel):
     )
 
 
+class RejectedInstance(BaseModel):
+    """One rejected placement, mapped back from validator identity to Product facts."""
+
+    entity_id: str
+    product_id: str
+    product_name: str
+    width: float
+    depth: float
+    position: Vec3
+
+
 class NewDesignRepairContext(BaseModel):
     """The one repair invocation returns the prior selections and all deterministic issues."""
 
     prior_selections: list[SelectedProduct] = Field(default_factory=list)
+    rejected_instances: list[RejectedInstance] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
 
 
@@ -190,11 +202,19 @@ _MOVE_SYSTEM_PROMPT = (
 )
 
 _NEW_DESIGN_SYSTEM_PROMPT = (
-    "You design a room from scratch in an empty space. Use the product tools to "
-    "search the catalog and inspect candidate products, then propose a design that "
-    "selects only product ids your tools returned. For each selection give a "
-    "quantity, a purpose, and exactly one placement per instance (position in "
-    "metres; origin at the bottom-left floor corner). Keep every product inside the "
+    "You design a room from scratch in an empty space. Before proposing, use no more "
+    "than three product-catalog searches total to inspect candidates. Plan "
+    "complementary searches before calling tools; after their results return, select "
+    "from those candidates and immediately produce the complete proposal instead of "
+    "searching again. The complete proposal must include every explicitly requested "
+    "Product type and quantity; never silently omit an item from the brief. Select "
+    "only product ids your tools returned. For each selection give a quantity, a "
+    "purpose, and exactly one placement per instance. A placement "
+    "position is the centre of the Product footprint in metres, with the origin at "
+    "the bottom-left floor corner. At the default yaw of 0, Product depth extends "
+    "along X and Product width extends along Y, so a Product is in bounds only when "
+    "depth/2 <= x <= room_width - depth/2 and width/2 <= y <= room_depth - width/2. "
+    "Account for rotated extents when using another yaw. Keep every product inside the "
     "room, avoid overlaps between solid products, and keep doorways clear. Do not "
     "invent product ids, set or trust prices or dimensions, create ids of your own, "
     "or produce operations — deterministic code hydrates every product, mints ids, "
@@ -232,10 +252,38 @@ def _render_new_design_prompt(request: NewDesignRequest) -> str:
         history = "\n".join(f"- {message}" for message in request.recent_messages)
         parts.append(f"Earlier user-visible messages:\n{history}")
     if request.repair is not None:
+        prior = []
+        for selection in request.repair.prior_selections:
+            placements = ", ".join(
+                f"centre={placement.position}, rotation={placement.rotation or (0.0, 0.0, 0.0)}"
+                for placement in selection.placements
+            )
+            prior.append(
+                f"- {selection.product_id}: quantity={selection.quantity}, "
+                f"purpose={selection.purpose!r}, placements=[{placements or '(none)'}]"
+            )
+        rejected = "\n".join(
+            f"- {instance.entity_id}: {instance.product_name} "
+            f"(product_id={instance.product_id}, {instance.width:g}m x "
+            f"{instance.depth:g}m), centre={instance.position}"
+            for instance in request.repair.rejected_instances
+        )
+        prior_text = "\n".join(prior) or "- (none)"
         issues = "\n".join(f"- {issue}" for issue in request.repair.issues)
         parts.append(
-            "Your previous proposal was rejected. Propose one complete replacement that "
-            f"resolves every problem:\n{issues or '- (none provided)'}"
+            "Your previous proposal was rejected. Its selections and placements were:\n"
+            f"{prior_text}"
+        )
+        if rejected:
+            parts.append(
+                f"Validator instance identities mapped back to rejected placements:\n{rejected}"
+            )
+        parts.append(f"Problems to resolve:\n{issues or '- (none provided)'}")
+        parts.append(
+            "Use get_product_details for every prior Product id you keep so you have "
+            "fresh dimensions. Return one complete replacement proposal. Recompute all "
+            "placement centres from scratch, leaving non-zero clearance between solid "
+            "footprints and the room boundary; do not merely nudge the named instances."
         )
     parts.append(f"Brief: {request.message}")
     return "\n\n".join(parts)

@@ -21,6 +21,8 @@ persistence). Direct tests compile ``build_design_conversation()`` with an
 
 from __future__ import annotations
 
+import os
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -61,6 +63,7 @@ from livinit_agent.designer import (
     NewDesignProposal,
     NewDesignRepairContext,
     NewDesignRequest,
+    RejectedInstance,
     RepairContext,
     build_designer,
 )
@@ -86,6 +89,21 @@ MAX_HISTORY_MESSAGES = 10
 MAX_CONTEXT_INSTANCES = 50
 # One Proposed Operation Batch permits 1-50 operations.
 MAX_BATCH_OPERATIONS = 50
+_DEV_CHAT_COMPAT_ENV = "LIVINIT_DEV_CHAT_COMPAT"
+
+# Explicit noun phrases supported by the useful first-slice demo. This is a narrow,
+# deterministic gate, not an attempt to interpret arbitrary interior-design intent.
+_EXPLICIT_PRODUCT_REQUIREMENTS: dict[str, tuple[re.Pattern[str], set[str]]] = {
+    "sofa": (re.compile(r"\b(?:sofas?|couches?)\b", re.IGNORECASE), {"sofa", "couch"}),
+    "coffee_table": (
+        re.compile(r"\bcoffee\s+tables?\b", re.IGNORECASE),
+        {"coffee_table"},
+    ),
+    "rug": (
+        re.compile(r"\b(?:rugs?|carpets?|runners?)\b", re.IGNORECASE),
+        {"rug", "area_rug", "carpet", "runner"},
+    ),
+}
 
 
 @dataclass
@@ -127,12 +145,30 @@ def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
 _CompletedResult = Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed
 
 
-def _completed(user_message: str, result: _CompletedResult) -> dict[str, Any]:
+def _completed(
+    user_message: str,
+    result: _CompletedResult,
+    *,
+    development_chat_mode: bool = False,
+    development_message: str | None = None,
+) -> dict[str, Any]:
     """A completed conversational turn: the terminal result plus the appended pair of
     the user message and the terminal user-facing response."""
+    if development_chat_mode:
+        # Agent Chat UI already submitted the human message. Its renderer expects an
+        # assistant-shaped message object rather than this Module's normal strings.
+        messages: list[Any] = [
+            {
+                "id": uuid.uuid4().hex,
+                "type": "ai",
+                "content": development_message or result.message,
+            }
+        ]
+    else:
+        messages = [user_message, result.message]
     return {
         "result": result.model_dump(mode="json"),
-        "messages": [user_message, result.message],
+        "messages": messages,
     }
 
 
@@ -146,11 +182,38 @@ def _render_issue(issue: ValidationIssue) -> str:
     return " ".join(parts)
 
 
+def _explicit_product_issues(
+    message: str, candidate: StudioDesignDocument
+) -> list[ValidationIssue]:
+    """Reject omission of explicit first-slice Product types from the user brief."""
+    present = {
+        (entity.asset_snapshot.category or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for entity in candidate.entities.values()
+    }
+    missing = [
+        product_type
+        for product_type, (pattern, accepted_categories) in _EXPLICIT_PRODUCT_REQUIREMENTS.items()
+        if pattern.search(message) and present.isdisjoint(accepted_categories)
+    ]
+    if not missing:
+        return []
+    readable = ", ".join(product_type.replace("_", " ") for product_type in missing)
+    return [
+        ValidationIssue(
+            rule="brief_fulfillment",
+            identities=missing,
+            evidence=f"The user explicitly requested: {readable}.",
+            explanation=f"The proposal omitted explicitly requested Product types: {readable}.",
+        )
+    ]
+
+
 def _run_with_one_repair(
     *,
     root_action: RootAction,
     failure_message: str,
     user_message: str,
+    development_chat_mode: bool,
     attempt: Callable[[Any], dict[str, Any] | Repairable],
 ) -> dict[str, Any]:
     """Run one attempt; on a repairable failure, run exactly one replacement attempt."""
@@ -161,10 +224,8 @@ def _run_with_one_repair(
     second = attempt(repair)
     if isinstance(second, dict):
         return second
-    failed = CandidateFailed(
-        root_action=root_action, issues=second.issues, message=failure_message
-    )
-    return _completed(user_message, failed)
+    failed = CandidateFailed(root_action=root_action, issues=second.issues, message=failure_message)
+    return _completed(user_message, failed, development_chat_mode=development_chat_mode)
 
 
 def _preview(candidate: StudioDesignDocument) -> PreviewResult:
@@ -181,8 +242,144 @@ def _preview(candidate: StudioDesignDocument) -> PreviewResult:
         )
 
 
-def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
-    return (existing or []) + list(new)
+def _append_messages(existing: list[Any] | None, new: list[Any]) -> list[Any]:
+    """Append production strings; merge chat message dictionaries by stable id."""
+    merged: list[Any] = []
+    message_indexes: dict[str, int] = {}
+    for message in [*(existing or []), *new]:
+        message_id = message.get("id") if isinstance(message, dict) else None
+        if isinstance(message_id, str) and message_id:
+            prior_index = message_indexes.get(message_id)
+            if prior_index is not None:
+                merged[prior_index] = message
+                continue
+            message_indexes[message_id] = len(merged)
+        merged.append(message)
+    return merged
+
+
+def _development_chat_compat_enabled() -> bool:
+    return os.environ.get(_DEV_CHAT_COMPAT_ENV, "").lower() in {"1", "true", "yes", "on"}
+
+
+def _message_text(message: Any) -> str:
+    """Extract visible text from a string or an Agent Chat UI message object."""
+    if isinstance(message, str):
+        return message
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        str(part["text"])
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+    )
+
+
+def _latest_human_message(messages: list[Any] | None) -> Any | None:
+    for message in reversed(messages or []):
+        if isinstance(message, dict) and message.get("type") == "human" and _message_text(message):
+            return message
+    return None
+
+
+def _recent_message_texts(messages: list[Any] | None) -> list[str]:
+    history: list[str] = []
+    for message in messages or []:
+        text = _message_text(message)
+        if not text:
+            continue
+        # A development response can contain a self-contained SVG data URI. Keep it
+        # visible in Agent Chat, but never project those bytes back into model context.
+        text = text.partition("\n\n### Preview")[0]
+        history.append(text)
+    return history[-MAX_HISTORY_MESSAGES:]
+
+
+def _markdown_cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\n", " ")
+
+
+def _render_development_candidate(
+    result: ValidatedCandidate, candidate: StudioDesignDocument
+) -> str:
+    """A useful Agent Chat presentation; the structured production result is unchanged."""
+    rows: list[str] = []
+    for instance_id, entity in candidate.entities.items():
+        snapshot = entity.asset_snapshot
+        price = (
+            f"{snapshot.price_amount} {snapshot.currency or 'USD'}"
+            if snapshot.price_amount is not None
+            else "Unknown"
+        )
+        x, y, z = entity.transform.position
+        rows.append(
+            "| "
+            + " | ".join(
+                [
+                    _markdown_cell(snapshot.name),
+                    f"`{_markdown_cell(entity.asset_id)}`",
+                    f"`{_markdown_cell(instance_id)}`",
+                    _markdown_cell(price),
+                    f"({x:.2f}, {y:.2f}, {z:.2f})",
+                ]
+            )
+            + " |"
+        )
+
+    if result.known_cost is None:
+        total = "Unknown"
+    else:
+        total = f"{result.known_cost.amount} {result.known_cost.currency}"
+        if result.known_cost.incomplete:
+            total += " (some prices unknown)"
+
+    parts = [
+        "## Design ready",
+        result.summary.text,
+        "| Product | Product ID | Instance ID | Price | Centre (x, y, z) m |\n"
+        "|---|---|---|---:|---|\n"
+        + ("\n".join(rows) if rows else "| No products | — | — | — | — |"),
+        f"**Known total:** {total}  \n"
+        f"**Validation:** Passed {len(result.report.checks)} deterministic checks  \n"
+        f"**Operations ready:** {len(result.batch.operations)}",
+    ]
+    if result.preview is not None and result.preview.status == "ok" and result.preview.image_ref:
+        parts.append(f"### Preview\n\n![Top-down room preview]({result.preview.image_ref})")
+    elif result.preview is not None and result.preview.failure:
+        parts.append(f"### Preview\n\nPreview unavailable: {result.preview.failure}")
+    return "\n\n".join(parts)
+
+
+def _development_chat_baseline() -> dict[str, Any]:
+    """A fixed empty room for the generic Agent Chat UI development bridge only."""
+    return {
+        "schema_version": "studio-design.v2",
+        "room": {
+            "room_id": "development-chat-room",
+            "geometry": {
+                "room_area": [4.0, 3.0],
+                "room_vertices": [
+                    [0.0, 0.0],
+                    [4.0, 0.0],
+                    [4.0, 3.0],
+                    [0.0, 3.0],
+                ],
+                "wall_height": 2.5,
+                "room_doors": [],
+                "room_windows": [],
+            },
+        },
+        "entities": {},
+        "surface_finishes": {},
+        "studio_state": {"schema_version": 1},
+    }
 
 
 def _instance_context(document: StudioDesignDocument) -> list[InstanceContext]:
@@ -230,12 +427,41 @@ class State(TypedDict, total=False):
     # user-visible messages and the last observed baseline revision + canonical digest.
     # Deterministic reducers/writes only; no model writes here, and no duplicate
     # Design, Candidate, report, batch, or result is ever checkpointed.
-    messages: Annotated[list[str], _append_messages]
+    messages: Annotated[list[Any], _append_messages]
     last_baseline_revision: int
     last_baseline_digest: str
     # Invocation-local routing + output (overwritten each turn; cleared by prepare_turn).
+    development_chat_mode: bool
     root_action: str
     result: dict[str, Any]
+
+
+def _complete_validated_candidate(
+    state: State, result: ValidatedCandidate, candidate: StudioDesignDocument
+) -> dict[str, Any]:
+    """Complete a validated turn and adopt it only for the development chat adapter."""
+    development_chat_mode = state.get("development_chat_mode", False)
+    completed = _completed(
+        state["message"],
+        result,
+        development_chat_mode=development_chat_mode,
+        development_message=(
+            _render_development_candidate(result, candidate) if development_chat_mode else None
+        ),
+    )
+    if not development_chat_mode:
+        return completed
+
+    next_revision = state["baseline_revision"] + 1
+    completed.update(
+        {
+            "baseline": candidate.model_dump(mode="json"),
+            "baseline_revision": next_revision,
+            "last_baseline_revision": next_revision,
+            "last_baseline_digest": baseline_digest(candidate),
+        }
+    )
+    return completed
 
 
 def build_design_conversation(
@@ -267,13 +493,34 @@ def build_design_conversation(
         return resolved_designer
 
     def prepare_turn(state: State) -> dict[str, Any]:
+        development_chat_mode = False
+        message = state.get("message")
+        baseline = state.get("baseline")
+        baseline_revision = state.get("baseline_revision")
+        max_budget_usd = state.get("max_budget_usd")
+        if _development_chat_compat_enabled():
+            chat_message = _latest_human_message(state.get("messages"))
+            if chat_message is not None:
+                # The generic Agent Chat UI posts only a LangChain human message.
+                # In this explicit development mode, bridge it to the caller contract
+                # with a fixed empty room on the first turn. A validated Candidate is
+                # adopted below, so later turns operate on the actual current layout.
+                development_chat_mode = True
+                message = _message_text(chat_message)
+                if state.get("development_chat_mode", False) and state.get("baseline"):
+                    baseline = state["baseline"]
+                    baseline_revision = state.get("baseline_revision", 0)
+                else:
+                    baseline = _development_chat_baseline()
+                    baseline_revision = 0
+                max_budget_usd = None
         try:
             turn = CallerInput.model_validate(
                 {
-                    "message": state.get("message"),
-                    "baseline": state.get("baseline"),
-                    "baseline_revision": state.get("baseline_revision"),
-                    "max_budget_usd": state.get("max_budget_usd"),
+                    "message": message,
+                    "baseline": baseline,
+                    "baseline_revision": baseline_revision,
+                    "max_budget_usd": max_budget_usd,
                 }
             )
         except ValidationError:
@@ -294,9 +541,9 @@ def build_design_conversation(
         rejection = check_baseline_products(turn.baseline)
         if rejection is not None:
             return {
-                "result": InvalidInput(
-                    code=rejection.code, message=rejection.message
-                ).model_dump(mode="json")
+                "result": InvalidInput(code=rejection.code, message=rejection.message).model_dump(
+                    mode="json"
+                )
             }
 
         # Baseline reconciliation against the last observed markers (ticket 08). A lower
@@ -327,9 +574,14 @@ def build_design_conversation(
         # Valid turn: update the last-observed markers and clear any prior terminal
         # result so a resumed thread re-classifies instead of short-circuiting to END.
         return {
+            "message": turn.message,
+            "baseline": turn.baseline.model_dump(mode="json"),
+            "baseline_revision": turn.baseline_revision,
+            "max_budget_usd": turn.max_budget_usd,
             "result": {},
             "last_baseline_revision": current_revision,
             "last_baseline_digest": current_digest,
+            "development_chat_mode": development_chat_mode,
         }
 
     def classify(state: State) -> dict[str, Any]:
@@ -349,12 +601,11 @@ def build_design_conversation(
 
     def answer_question(state: State) -> dict[str, Any]:
         document = StudioDesignDocument.model_validate(state["baseline"])
-        earlier = state.get("messages", [])
         request = AnswerRequest(
             message=state["message"],
             room_summary=room_summary(document),
             instances=_instance_context(document),
-            recent_messages=earlier[-MAX_HISTORY_MESSAGES:],
+            recent_messages=_recent_message_texts(state.get("messages")),
         )
         try:
             answer = _designer().answer(request)
@@ -363,7 +614,9 @@ def build_design_conversation(
         except DesignerError as exc:
             return _designer_run_failed(exc, "The designer could not produce an answer.")
         return _completed(
-            state["message"], Answer(message=answer.answer, evidence=answer.evidence)
+            state["message"],
+            Answer(message=answer.answer, evidence=answer.evidence),
+            development_chat_mode=state.get("development_chat_mode", False),
         )
 
     # --- move_product_instances ---------------------------------------------------
@@ -379,6 +632,7 @@ def build_design_conversation(
             root_action="move_product_instances",
             failure_message="The move could not be validated after one repair.",
             user_message=state["message"],
+            development_chat_mode=state.get("development_chat_mode", False),
             attempt=lambda repair: _attempt_move(state, baseline, room, repair=repair),
         )
 
@@ -404,7 +658,7 @@ def build_design_conversation(
             message=state["message"],
             room_summary=room_summary(baseline),
             instances=instances,
-            recent_messages=state.get("messages", [])[-MAX_HISTORY_MESSAGES:],
+            recent_messages=_recent_message_texts(state.get("messages")),
             repair=repair,
         )
         try:
@@ -452,6 +706,7 @@ def build_design_conversation(
                     root_action="move_product_instances",
                     message="The requested move is already satisfied by the baseline.",
                 ),
+                development_chat_mode=state.get("development_chat_mode", False),
             )
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
@@ -477,7 +732,7 @@ def build_design_conversation(
             preview=_preview(candidate),
             message="Here is the updated layout.",
         )
-        return _completed(state["message"], result)
+        return _complete_validated_candidate(state, result, candidate)
 
     # --- new_design ---------------------------------------------------------------
 
@@ -491,6 +746,7 @@ def build_design_conversation(
                     message="A new design requires an empty room, but this baseline "
                     "already contains product instances.",
                 ),
+                development_chat_mode=state.get("development_chat_mode", False),
             )
         room = normalize_room(baseline.room.geometry)
         if isinstance(room, RoomRejection):  # defensive: prepare_turn already validated
@@ -502,6 +758,7 @@ def build_design_conversation(
             root_action="new_design",
             failure_message="The new design could not be validated after one repair.",
             user_message=state["message"],
+            development_chat_mode=state.get("development_chat_mode", False),
             attempt=lambda repair: _attempt_new_design(
                 state, baseline, room, max_budget, repair=repair
             ),
@@ -519,7 +776,7 @@ def build_design_conversation(
             message=state["message"],
             room_summary=room_summary(baseline),
             max_budget_usd=str(max_budget) if max_budget is not None else None,
-            recent_messages=state.get("messages", [])[-MAX_HISTORY_MESSAGES:],
+            recent_messages=_recent_message_texts(state.get("messages")),
             repair=repair,
         )
         try:
@@ -567,9 +824,27 @@ def build_design_conversation(
         proposal: NewDesignProposal,
         max_budget: Decimal | None,
     ) -> dict[str, Any] | Repairable:
+        rejected_candidate: StudioDesignDocument | None = None
+
         def make_repair(rendered: list[str]) -> NewDesignRepairContext:
             return NewDesignRepairContext(
-                prior_selections=proposal.selections, issues=rendered
+                prior_selections=proposal.selections,
+                rejected_instances=(
+                    [
+                        RejectedInstance(
+                            entity_id=entity_id,
+                            product_id=entity.asset_id,
+                            product_name=entity.asset_snapshot.name,
+                            width=entity.asset_snapshot.width,
+                            depth=entity.asset_snapshot.depth,
+                            position=entity.transform.position,
+                        )
+                        for entity_id, entity in rejected_candidate.entities.items()
+                    ]
+                    if rejected_candidate is not None
+                    else []
+                ),
+                issues=rendered,
             )
 
         product_ids = [selection.product_id for selection in proposal.selections]
@@ -581,6 +856,10 @@ def build_design_conversation(
         candidate = build_new_design_candidate(
             baseline, proposal, hydration.snapshots, brief=state["message"]
         )
+        rejected_candidate = candidate
+        fulfillment_issues = _explicit_product_issues(state["message"], candidate)
+        if fulfillment_issues:
+            return Repairable(issues=fulfillment_issues, build_repair=make_repair)
         report = validate_new_design(baseline, candidate, proposal, room, max_budget)
         if report.status == "fail":
             return Repairable(issues=report.issues, build_repair=make_repair)
@@ -593,6 +872,7 @@ def build_design_conversation(
                     root_action="new_design",
                     message="The requested design matches the current empty room.",
                 ),
+                development_chat_mode=state.get("development_chat_mode", False),
             )
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
@@ -620,7 +900,7 @@ def build_design_conversation(
             preview=_preview(candidate),
             message="Here is a new design for your room.",
         )
-        return _completed(state["message"], result)
+        return _complete_validated_candidate(state, result, candidate)
 
     # --- shared terminal results --------------------------------------------------
 
@@ -653,10 +933,38 @@ def build_design_conversation(
         return _completed(
             state["message"],
             Unsupported(
-                message="This request is outside the first slice or too unclear to act "
-                "on safely.",
+                message="This request is outside the first slice or too unclear to act on safely.",
             ),
+            development_chat_mode=state.get("development_chat_mode", False),
         )
+
+    def present_terminal_result(state: State) -> dict[str, Any]:
+        """Ensure every development-chat terminal result is visible to the chat UI.
+
+        Successful conversational branches already append their assistant message via
+        ``_completed``. Infrastructure and model failures intentionally do not append
+        production conversation history, but the generic development UI only renders
+        the ``messages`` channel. Present those failures there without changing the
+        production caller contract.
+        """
+        if not state.get("development_chat_mode", False):
+            return {}
+        messages = state.get("messages") or []
+        last_message = messages[-1] if messages else None
+        if isinstance(last_message, dict) and last_message.get("type") == "ai":
+            return {}
+        result = state.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("message"), str):
+            return {}
+        return {
+            "messages": [
+                {
+                    "id": uuid.uuid4().hex,
+                    "type": "ai",
+                    "content": result["message"],
+                }
+            ]
+        }
 
     def after_prepare(state: State) -> str:
         return "end" if state.get("result") else "classify"
@@ -674,26 +982,30 @@ def build_design_conversation(
     builder.add_node("move_products", move_products)
     builder.add_node("design_turn", design_turn)
     builder.add_node("unsupported", unsupported)
+    builder.add_node("present_terminal_result", present_terminal_result)
 
     builder.add_edge(START, "prepare_turn")
     builder.add_conditional_edges(
-        "prepare_turn", after_prepare, {"end": END, "classify": "classify"}
+        "prepare_turn",
+        after_prepare,
+        {"end": "present_terminal_result", "classify": "classify"},
     )
     builder.add_conditional_edges(
         "classify",
         route_action,
         {
-            "end": END,
+            "end": "present_terminal_result",
             "new_design": "design_turn",
             "move_product_instances": "move_products",
             "design_question": "answer_question",
             "unsupported_or_unclear": "unsupported",
         },
     )
-    builder.add_edge("answer_question", END)
-    builder.add_edge("move_products", END)
-    builder.add_edge("design_turn", END)
-    builder.add_edge("unsupported", END)
+    builder.add_edge("answer_question", "present_terminal_result")
+    builder.add_edge("move_products", "present_terminal_result")
+    builder.add_edge("design_turn", "present_terminal_result")
+    builder.add_edge("unsupported", "present_terminal_result")
+    builder.add_edge("present_terminal_result", END)
     return builder
 
 

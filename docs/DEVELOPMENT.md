@@ -45,10 +45,10 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 ## Model provider profiles
 
-The tracked `config/llm-providers.toml` is the single source of truth for the classifier and Designer model. It defines the `openai`, `gemini`, and `anthropic` profiles, their provider-qualified model identifiers, and the default profile (`gemini`).
+The tracked `config/llm-providers.toml` is the single source of truth for the classifier and Designer model. It defines the `openai`, `gemini`, `anthropic`, and `cliproxyapi` profiles, their provider-qualified model identifiers, and the default profile (`gemini`).
 
-- Select a profile with `LIVINIT_LLM_PROFILE=<openai|gemini|anthropic>`; leaving it unset uses the file default.
-- Credentials are never stored in the file. Set only the standard provider variable for your profile: `OPENAI_API_KEY`, `GOOGLE_API_KEY`, or `ANTHROPIC_API_KEY`.
+- Select a profile with `LIVINIT_LLM_PROFILE=<openai|gemini|anthropic|cliproxyapi>`; leaving it unset uses the file default.
+- Credentials are never stored in the file. Set only the standard provider variable for your profile: `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, or `CLIPROXYAPI_API_KEY`.
 - Provider integration packages (`langchain-openai`, `langchain-google-genai`, `langchain-anthropic`) load lazily, so importing the graph and running the deterministic tests need no credentials and never initialize an unselected provider.
 - An unknown profile, a malformed config file, or a provider-initialization failure surfaces as a stable `run_failed` (`model_unavailable`) with an actionable operator message.
 
@@ -58,7 +58,45 @@ Opt-in structured-output smoke check for a provider (requires that provider's cr
 LIVINIT_LLM_PROFILE=gemini    python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
 LIVINIT_LLM_PROFILE=openai    python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
 LIVINIT_LLM_PROFILE=anthropic python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
+LIVINIT_LLM_PROFILE=cliproxyapi python -c "from livinit_agent.model import build_model; from livinit_agent.classify import classify_request; print(classify_request(build_model(), 'design a cosy reading nook', '4m x 3m empty room'))"
 ```
+
+## PostgreSQL RAG catalog
+
+Set `RAG_CONNECTION_STRING` to use the companion pipeline's PostgreSQL/pgvector
+catalog instead of `config/catalog.json`. The adapter queries
+`pipeline.asset_embeddings` for semantic candidates and rehydrates authoritative
+facts from `pipeline.pipeline_assets`.
+
+The existing index uses 768-dimensional `gemini-embedding-2-preview` vectors. Set
+`GOOGLE_API_KEY` (or `GEMINI_API_KEY`) and leave the following defaults aligned with
+the index unless it is rebuilt:
+
+```dotenv
+RAG_CONNECTION_STRING=postgresql://...
+RAG_EMBED_MODEL=gemini-embedding-2-preview
+RAG_EMBEDDING_DIMENSIONS=768
+```
+
+When `RAG_CONNECTION_STRING` is absent, local and test runs continue to use the
+tracked JSON catalog. The RAG adapter is read-only and does not create tables or
+embeddings.
+
+## Generic Agent Chat UI development bridge
+
+The generic `agent-chat-ui` sends a LangChain `messages` payload, whereas the
+production Module requires a caller-owned baseline and revision. For local manual
+testing only, set `LIVINIT_DEV_CHAT_COMPAT=true`. The graph then reads the latest
+human chat message and uses a fixed empty 4m x 3m room at revision zero for the first
+turn. When a Candidate validates, the bridge adopts it as the next development
+baseline and increments the revision, so follow-up moves operate on the layout shown
+in the preceding response. A validated response includes a Product/placement table,
+known cost, Validation status, operation count, and a top-down Preview.
+
+This bridge is intentionally unsuitable for production: it does not accept a real
+Studio baseline or represent the caller's room. Candidate adoption is only a local
+testing convenience. Keep the flag disabled for API and Studio callers; their
+caller-owned baseline/revision contract is unchanged.
 
 ## Graph registration
 
@@ -79,16 +117,21 @@ The exported `graph` is compiled without an application checkpointer; Agent Serv
 ## Run
 
 ```shell
-conda activate livinit
-langgraph dev
+uv run python scripts/langgraph_dev.py
 ```
+
+The project wrapper preserves Python hot reload while excluding `.langgraph_api`
+persistence flushes from `watchfiles`. Running the upstream `langgraph dev` command
+directly is also supported, but it reports those generated checkpoint writes as
+repeated `changes detected` messages.
 
 Expected endpoints:
 
 - Agent Server: `http://127.0.0.1:2024`
 - Studio: `https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024`
 
-Use `langgraph dev --tunnel` for Safari or networks that block localhost Studio connections.
+Use `uv run python scripts/langgraph_dev.py --tunnel` for Safari or networks that
+block localhost Studio connections.
 
 `langgraph dev` stores local checkpoint and memory data under `.langgraph_api` in the working directory. Keep that generated directory uncommitted. The persistence integration test starts the server in an isolated working directory, creates and invokes a thread, stops the process, restarts it without deleting `.langgraph_api`, and continues the same thread.
 

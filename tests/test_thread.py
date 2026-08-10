@@ -12,14 +12,23 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
 
 from livinit_agent.classify import Classification
-from livinit_agent.designer import DesignAnswer
+from livinit_agent.designer import (
+    DesignAnswer,
+    DesignerError,
+    MoveProposal,
+    MoveTarget,
+    NewDesignProposal,
+    Placement,
+    SelectedProduct,
+)
 from livinit_agent.graph import State, build_design_conversation
 
-from .factories import rectangular_geometry, studio_document
+from .factories import in_memory_catalog, rectangular_geometry, studio_document
 from .scripted_model import ScriptedDesigner, ScriptedStructuredModel
 
 _CONFIG: RunnableConfig = {"configurable": {"thread_id": "t"}}
@@ -44,6 +53,7 @@ def test_thread_state_channels_are_minimal() -> None:
         "messages",
         "last_baseline_revision",
         "last_baseline_digest",
+        "development_chat_mode",
         "root_action",
         "result",
     }
@@ -143,3 +153,118 @@ def test_a_stale_prior_result_does_not_short_circuit_the_next_turn() -> None:
     )
     assert second["result"]["result"] == "answer"
     assert second["messages"] == ["paint it", first["result"]["message"], "how big is it?", "ok"]
+
+
+def test_development_chat_compatibility_bridges_agent_chat_ui_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVINIT_DEV_CHAT_COMPAT", "true")
+    module = _questions_module(1)
+    human_message = {
+        "id": "agent-chat-human-1",
+        "type": "human",
+        "content": [{"type": "text", "text": "How large is the default room?"}],
+    }
+
+    state = module.invoke({"messages": [human_message]}, config=_CONFIG)
+
+    assert state["result"]["result"] == "answer"
+    assert state["message"] == "How large is the default room?"
+    assert state["baseline_revision"] == 0
+    assert state["messages"][0] == human_message
+    assert state["messages"][1]["type"] == "ai"
+    assert state["messages"][1]["content"] == "ok"
+
+
+def test_development_chat_compatibility_renders_terminal_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVINIT_DEV_CHAT_COMPAT", "true")
+    model = ScriptedStructuredModel([Classification(action="design_question")])
+    designer = ScriptedDesigner(raises=DesignerError("provider response was unusable"))
+    module = build_design_conversation(model=model, designer=designer).compile(
+        checkpointer=InMemorySaver()
+    )
+    human_message = {
+        "id": "agent-chat-human-1",
+        "type": "human",
+        "content": [{"type": "text", "text": "How large is the default room?"}],
+    }
+
+    state = module.invoke({"messages": [human_message]}, config=_CONFIG)
+
+    assert state["result"]["result"] == "run_failed"
+    assert state["result"]["code"] == "designer_failed"
+    assert state["messages"][0] == human_message
+    assert state["messages"][1]["type"] == "ai"
+    assert state["messages"][1]["content"] == state["result"]["message"]
+
+
+def test_development_chat_adopts_candidate_and_deduplicates_follow_up_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVINIT_DEV_CHAT_COMPAT", "true")
+    monkeypatch.setattr(
+        "livinit_agent.domain.candidate._new_instance_id", lambda: "dev-sofa-instance"
+    )
+    model = ScriptedStructuredModel(
+        [
+            Classification(action="new_design"),
+            Classification(action="move_product_instances"),
+        ]
+    )
+    designer = ScriptedDesigner(
+        new_design=NewDesignProposal(
+            design_direction="cosy",
+            selections=[
+                SelectedProduct(
+                    product_id="p-sofa",
+                    quantity=1,
+                    purpose="compact seating",
+                    placements=[Placement(position=(2.0, 1.5, 0.0))],
+                )
+            ],
+        ),
+        move=MoveProposal(
+            targets=[MoveTarget(entity_id="dev-sofa-instance", position=(1.7, 1.5, 0.0))]
+        ),
+    )
+    module = build_design_conversation(
+        model=model, designer=designer, catalog=in_memory_catalog()
+    ).compile(checkpointer=InMemorySaver())
+    first_human = {
+        "id": "human-1",
+        "type": "human",
+        "content": "Design a cosy room with one compact sofa.",
+    }
+
+    first = module.invoke({"messages": [first_human]}, config=_CONFIG)
+
+    assert first["result"]["result"] == "validated_candidate"
+    assert first["baseline_revision"] == 1
+    assert set(first["baseline"]["entities"]) == {"dev-sofa-instance"}
+    assert "Two-Seat Sofa" in first["messages"][-1]["content"]
+    assert "**Validation:** Passed" in first["messages"][-1]["content"]
+    assert "### Preview" in first["messages"][-1]["content"]
+
+    second_human = {
+        "id": "human-2",
+        "type": "human",
+        "content": "Move the sofa 30 cm to the left.",
+    }
+    second = module.invoke({"messages": [*first["messages"], second_human]}, config=_CONFIG)
+
+    assert second["result"]["result"] == "validated_candidate"
+    assert second["result"]["root_action"] == "move_product_instances"
+    assert second["baseline_revision"] == 2
+    assert second["baseline"]["entities"]["dev-sofa-instance"]["transform"]["position"] == [
+        1.7,
+        1.5,
+        0.0,
+    ]
+    assert [message["id"] for message in second["messages"]] == [
+        "human-1",
+        first["messages"][1]["id"],
+        "human-2",
+        second["messages"][-1]["id"],
+    ]

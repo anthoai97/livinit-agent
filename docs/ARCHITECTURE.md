@@ -188,7 +188,7 @@ Only behavior with two real implementations receives a seam:
 
 | Seam | Runtime | Test |
 |---|---|---|
-| Model | Selected OpenAI, Google Gemini, or Anthropic Claude chat model | Scripted model |
+| Model | Selected OpenAI, Google Gemini, Anthropic Claude, or CLIProxyAPI chat model | Scripted model |
 | Product catalog | Supplied RAG/catalog source | In-memory catalog |
 
 The tracked provider-profile configuration supplies one provider-qualified model identifier to the

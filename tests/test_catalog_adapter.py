@@ -23,6 +23,7 @@ from livinit_agent.catalog import (
     CatalogTransportError,
     InMemoryCatalog,
     JsonFileCatalog,
+    PostgresRagCatalog,
     ProductCatalog,
     build_catalog,
 )
@@ -124,6 +125,142 @@ def test_shipped_catalog_file_loads_eligible_products() -> None:
     assert "sofa-2seat-linen" in {product.product_id for product in results}
     # Compact facts only — no model_ref field is exposed to the model.
     assert "model_ref" not in set(CatalogProduct.model_fields)
+
+
+# --- PostgreSQL RAG adapter --------------------------------------------------------
+
+
+class _FakeEmbeddings:
+    def __init__(self, vector: list[float]) -> None:
+        self._vector = vector
+        self.queries: list[str] = []
+
+    def embed_query(self, query: str) -> list[float]:
+        self.queries.append(query)
+        return self._vector
+
+
+class _FakeCursor:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self._rows = rows
+        self.statement = ""
+        self.parameters: tuple[object, ...] = ()
+
+    def __enter__(self) -> _FakeCursor:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def execute(self, statement: str, parameters: tuple[object, ...]) -> None:
+        self.statement = statement
+        self.parameters = parameters
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return self._rows
+
+
+class _FakeConnection:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.cursor_instance = _FakeCursor(rows)
+        self.closed = False
+
+    def cursor(self) -> _FakeCursor:
+        return self.cursor_instance
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _rag_row(*, deleted: bool = False) -> dict[str, object]:
+    return {
+        "product_id": "p-rag-sofa",
+        "name": "RAG sofa",
+        "model_ref": "model://rag-sofa",
+        "width": 2.1,
+        "depth": 0.9,
+        "height": 0.8,
+        "category": "sofa",
+        "price_amount": Decimal("900"),
+        "description": "A linen sofa",
+        "style": "modern",
+        "deleted": deleted,
+    }
+
+
+def test_postgres_rag_catalog_searches_the_pipeline_vector_index() -> None:
+    connection = _FakeConnection([_rag_row(), _rag_row(deleted=True)])
+    embeddings = _FakeEmbeddings([0.5, -0.5])
+    catalog = PostgresRagCatalog(
+        "postgresql://example",
+        embeddings=embeddings,
+        connect=lambda _: connection,
+        embedding_dimensions=2,
+    )
+
+    results = catalog.search("comfortable linen sofa", max_width=2.5)
+
+    assert [product.product_id for product in results] == ["p-rag-sofa"]
+    assert embeddings.queries == ["task: search result | query: comfortable linen sofa"]
+    assert "FROM pipeline.asset_embeddings AS embeddings" in connection.cursor_instance.statement
+    assert "JOIN pipeline.pipeline_assets AS catalog" in connection.cursor_instance.statement
+    assert "embeddings.embedding <=> %s::vector" in connection.cursor_instance.statement
+    assert connection.cursor_instance.parameters[-2:] == ("[0.5,-0.5]", 8)
+    assert connection.closed is True
+
+
+def test_postgres_rag_catalog_types_optional_null_search_filters() -> None:
+    connection = _FakeConnection([_rag_row()])
+    catalog = PostgresRagCatalog(
+        "postgresql://example",
+        embeddings=_FakeEmbeddings([0.5, -0.5]),
+        connect=lambda _: connection,
+        embedding_dimensions=2,
+    )
+
+    catalog.search("small coffee table")
+
+    statement = connection.cursor_instance.statement
+    assert "(%s::real IS NULL OR catalog.price <= %s::real)" in statement
+    assert "(%s::real IS NULL OR catalog.width <= %s::real)" in statement
+    assert "(%s::real IS NULL OR catalog.depth <= %s::real)" in statement
+    assert connection.cursor_instance.parameters[:6] == (None, None, None, None, None, None)
+
+
+def test_postgres_rag_catalog_rehydrates_authoritative_product_facts() -> None:
+    connection = _FakeConnection([_rag_row()])
+    catalog = PostgresRagCatalog("postgresql://example", connect=lambda _: connection)
+
+    detail = catalog.get_details("p-rag-sofa")
+    hydrated = catalog.hydrate("p-rag-sofa")
+
+    assert detail is not None
+    assert detail.product_id == "p-rag-sofa"
+    assert hydrated is not None
+    assert hydrated.model_ref == "model://rag-sofa"
+    assert "WHERE catalog.asset_id::text = %s" in connection.cursor_instance.statement
+    assert connection.closed is True
+
+
+def test_postgres_rag_catalog_requires_an_embedding_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    catalog = PostgresRagCatalog("postgresql://example")
+
+    with pytest.raises(CatalogTransportError, match="GOOGLE_API_KEY"):
+        catalog.search("sofa")
+
+
+def test_build_catalog_uses_rag_when_connection_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RAG_CONNECTION_STRING", "postgresql://example")
+
+    catalog = build_catalog()
+
+    assert isinstance(catalog, PostgresRagCatalog)
 
 
 # --- Integration: a Validated Candidate through the runtime Adapter ----------------

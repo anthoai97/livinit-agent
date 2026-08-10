@@ -1,0 +1,2 @@
+After testing, the proper next phase is to restore explicit Architect → Curator → Planner →
+  Reviewer modules, typed artifacts between them, runtime Skills, and targeted repair routing.

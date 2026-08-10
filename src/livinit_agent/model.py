@@ -8,10 +8,11 @@ constrained call returning a validated schema instance.
 The active provider comes from the tracked ``config/llm-providers.toml`` file, which
 is the single source of truth for profile names, providers, model identifiers, and
 the default profile. ``LIVINIT_LLM_PROFILE`` selects a profile; an unset value uses
-the file's default (Gemini). API keys are never read from the file — they stay in the
-standard provider environment variables. Provider packages import lazily, so
-importing the graph and running the deterministic tests need no credentials and never
-initialize an unselected provider.
+the file's default (Gemini). API keys are never read from the file — they stay in
+provider environment variables. Profiles may also configure an OpenAI-compatible
+endpoint, while its credential remains in a named environment variable. Provider
+packages import lazily, so importing the graph and running the deterministic tests
+need no credentials and never initialize an unselected provider.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
@@ -55,6 +56,9 @@ class ModelProfile:
     name: str
     provider: str
     model: str
+    base_url: str | None = None
+    api_key_env: str | None = None
+    use_responses_api: bool = False
 
 
 class StructuredModel(Protocol):
@@ -118,7 +122,50 @@ def load_profile(name: str | None = None) -> ModelProfile:
         raise ModelConfigError(f"model profile '{selected}' must set a string 'provider'")
     if not isinstance(model, str) or not model:
         raise ModelConfigError(f"model profile '{selected}' must set a string 'model'")
-    return ModelProfile(name=str(selected), provider=provider, model=model)
+
+    base_url = _optional_string(profile, selected, "base_url")
+    api_key_env = _optional_string(profile, selected, "api_key_env")
+    use_responses_api = profile.get("use_responses_api", False)
+    if not isinstance(use_responses_api, bool):
+        raise ModelConfigError(
+            f"model profile '{selected}' must set a boolean 'use_responses_api'"
+        )
+
+    return ModelProfile(
+        name=str(selected),
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        api_key_env=api_key_env,
+        use_responses_api=use_responses_api,
+    )
+
+
+def _optional_string(profile: dict[str, object], selected: object, key: str) -> str | None:
+    value = profile.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ModelConfigError(f"model profile '{selected}' must set a string '{key}'")
+    return value
+
+
+def _initialization_kwargs(profile: ModelProfile) -> dict[str, Any]:
+    """Translate profile-specific connection settings for ``init_chat_model``."""
+    kwargs: dict[str, Any] = {}
+    if profile.base_url is not None:
+        kwargs["base_url"] = profile.base_url
+    if profile.api_key_env is not None:
+        api_key = os.environ.get(profile.api_key_env)
+        if not api_key:
+            raise ModelConfigError(
+                f"model profile '{profile.name}' requires a non-empty "
+                f"{profile.api_key_env} environment variable"
+            )
+        kwargs["api_key"] = api_key
+    if profile.use_responses_api:
+        kwargs["use_responses_api"] = True
+    return kwargs
 
 
 def build_chat_model() -> BaseChatModel:
@@ -129,11 +176,15 @@ def build_chat_model() -> BaseChatModel:
     provider. Configuration and provider-initialization failures raise
     :class:`ModelConfigError`.
     """
+    profile = load_profile()
+    kwargs = _initialization_kwargs(profile)
     from langchain.chat_models import init_chat_model
 
-    profile = load_profile()
     try:
-        return init_chat_model(profile.model, model_provider=profile.provider)
+        return cast(
+            BaseChatModel,
+            init_chat_model(profile.model, model_provider=profile.provider, **kwargs),
+        )
     except Exception as exc:
         raise ModelConfigError(
             f"could not initialize model profile '{profile.name}' "

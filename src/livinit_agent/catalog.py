@@ -1,8 +1,8 @@
 """The Product catalog seam.
 
-The second seam with two real implementations (see ``docs/ARCHITECTURE.md``): the
-supplied RAG/catalog source at runtime, and an in-memory catalog in tests. The seam
-exposes two model-facing operations behind the Designer's Product tools —
+The second seam with three real implementations (see ``docs/ARCHITECTURE.md``): a
+PostgreSQL RAG catalog, a JSON-file catalog, and an in-memory catalog in tests. The
+seam exposes two model-facing operations behind the Designer's Product tools —
 ``search`` and ``get_details`` (compact facts only) — plus deterministic ``hydrate``
 of durable identities used *after* the Designer returns.
 
@@ -18,7 +18,8 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -233,6 +234,20 @@ class InMemoryCatalog:
 
 
 _CATALOG_PATH_ENV = "LIVINIT_CATALOG_PATH"
+_RAG_CONNECTION_STRING_ENV = "RAG_CONNECTION_STRING"
+_RAG_EMBED_MODEL_ENV = "RAG_EMBED_MODEL"
+_RAG_EMBEDDING_DIMENSIONS_ENV = "RAG_EMBEDDING_DIMENSIONS"
+_RAG_EMBED_MODEL_DEFAULT = "gemini-embedding-2-preview"
+_RAG_EMBEDDING_DIMENSIONS_DEFAULT = 768
+_RAG_QUERY_PREFIX = "task: search result | query: "
+
+
+class QueryEmbedder(Protocol):
+    """The small embedding surface needed by the PostgreSQL RAG adapter."""
+
+    def embed_query(self, text: str) -> list[float]:
+        """Embed one retrieval query."""
+        ...
 
 
 def _default_catalog_path() -> Path:
@@ -311,13 +326,269 @@ class JsonFileCatalog:
         return self._engine_or_load().hydrate(product_id)
 
 
-def build_catalog() -> ProductCatalog:
-    """Build the runtime Product catalog seam: the tracked JSON-file Adapter.
+class PostgresRagCatalog:
+    """Read-only adapter for the companion pipeline's PostgreSQL RAG catalog.
 
-    The path comes from ``LIVINIT_CATALOG_PATH`` or the tracked ``config/catalog.json``.
-    Tests inject an in-memory catalog instead; the graph and imports never require
-    the file to exist until a live run actually reads it.
+    The pipeline persists 768-dimension Gemini embeddings in
+    ``pipeline.asset_embeddings`` and the authoritative product facts in
+    ``pipeline.pipeline_assets``. This adapter creates a query embedding in the
+    same space, uses pgvector cosine distance to retrieve candidates, and always
+    rehydrates product facts from the catalog table.
     """
+
+    SEARCH_LIMIT = 8
+    _EMBEDDINGS_TABLE = "pipeline.asset_embeddings"
+    _CATALOG_TABLE = "pipeline.pipeline_assets"
+
+    def __init__(
+        self,
+        connection_string: str,
+        *,
+        embeddings: QueryEmbedder | None = None,
+        connect: Callable[[str], Any] | None = None,
+        embedding_dimensions: int = _RAG_EMBEDDING_DIMENSIONS_DEFAULT,
+    ) -> None:
+        self._connection_string = connection_string
+        self._embeddings = embeddings
+        self._connect = connect or _connect_postgres
+        self._embedding_dimensions = embedding_dimensions
+
+    def search(
+        self,
+        query: str,
+        *,
+        max_price_usd: Decimal | None = None,
+        max_width: float | None = None,
+        max_depth: float | None = None,
+    ) -> list[CatalogProduct]:
+        embedding = self._embed_query(query)
+        rows = self._fetch_all(
+            f"""
+            SELECT
+                catalog.asset_id::text AS product_id,
+                catalog.name,
+                COALESCE(
+                    NULLIF(catalog.optimized_model_url, ''),
+                    NULLIF(catalog.model_url, ''),
+                    ''
+                ) AS model_ref,
+                catalog.width,
+                catalog.depth,
+                catalog.height,
+                catalog.category,
+                catalog.price AS price_amount,
+                catalog.description,
+                catalog.style,
+                COALESCE(catalog.is_deleted, false) OR COALESCE(catalog.model_missing, false)
+                    AS deleted
+            FROM {self._EMBEDDINGS_TABLE} AS embeddings
+            JOIN {self._CATALOG_TABLE} AS catalog ON catalog.asset_id = embeddings.asset_id
+            WHERE embeddings.embedding IS NOT NULL
+              AND COALESCE(catalog.is_deleted, false) = false
+              AND COALESCE(catalog.model_missing, false) = false
+              AND COALESCE(
+                    NULLIF(catalog.optimized_model_url, ''),
+                    NULLIF(catalog.model_url, ''),
+                    ''
+                  ) <> ''
+              AND catalog.width > 0
+              AND catalog.depth > 0
+              AND catalog.height > 0
+              AND (%s::real IS NULL OR catalog.price <= %s::real)
+              AND (%s::real IS NULL OR catalog.width <= %s::real)
+              AND (%s::real IS NULL OR catalog.depth <= %s::real)
+            ORDER BY embeddings.embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (
+                max_price_usd,
+                max_price_usd,
+                max_width,
+                max_width,
+                max_depth,
+                max_depth,
+                _vector_literal(embedding),
+                self.SEARCH_LIMIT,
+            ),
+        )
+        return [
+            _compact(record)
+            for row in rows
+            if _is_eligible(record := _record_from_rag_row(row))
+        ]
+
+    def get_details(self, product_id: str) -> CatalogProduct | None:
+        record = self._record_by_id(product_id)
+        return _compact(record) if record is not None and _is_eligible(record) else None
+
+    def hydrate(self, product_id: str) -> HydratedProduct | None:
+        record = self._record_by_id(product_id)
+        if record is None:
+            return None
+        return HydratedProduct(
+            product_id=record.product_id,
+            name=record.name,
+            model_ref=record.model_ref,
+            width=record.width,
+            depth=record.depth,
+            height=record.height,
+            category=record.category,
+            price_amount=record.price_amount,
+            currency=record.currency,
+            description=record.description,
+            style=record.style,
+            deleted=record.deleted,
+        )
+
+    def _record_by_id(self, product_id: str) -> CatalogRecord | None:
+        rows = self._fetch_all(
+            f"""
+            SELECT
+                catalog.asset_id::text AS product_id,
+                catalog.name,
+                COALESCE(
+                    NULLIF(catalog.optimized_model_url, ''),
+                    NULLIF(catalog.model_url, ''),
+                    ''
+                ) AS model_ref,
+                catalog.width,
+                catalog.depth,
+                catalog.height,
+                catalog.category,
+                catalog.price AS price_amount,
+                catalog.description,
+                catalog.style,
+                COALESCE(catalog.is_deleted, false) OR COALESCE(catalog.model_missing, false)
+                    AS deleted
+            FROM {self._CATALOG_TABLE} AS catalog
+            WHERE catalog.asset_id::text = %s
+            """,
+            (product_id,),
+        )
+        return _record_from_rag_row(rows[0]) if rows else None
+
+    def _embed_query(self, query: str) -> list[float]:
+        try:
+            vector = list(self._embedder().embed_query(_RAG_QUERY_PREFIX + query))
+        except CatalogTransportError:
+            raise
+        except Exception as exc:
+            raise CatalogTransportError("the product catalog could not be searched") from exc
+        if len(vector) != self._embedding_dimensions:
+            raise CatalogTransportError(
+                "the product catalog returned an embedding with an unexpected dimension"
+            )
+        try:
+            if not all(math.isfinite(float(value)) for value in vector):
+                raise ValueError("embedding must be finite")
+        except (TypeError, ValueError) as exc:
+            raise CatalogTransportError(
+                "the product catalog returned an invalid embedding"
+            ) from exc
+        return vector
+
+    def _embedder(self) -> QueryEmbedder:
+        if self._embeddings is None:
+            api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+            if not api_key:
+                raise CatalogTransportError(
+                    "RAG retrieval requires GOOGLE_API_KEY or GEMINI_API_KEY for query embeddings"
+                )
+            try:
+                from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+                self._embeddings = GoogleGenerativeAIEmbeddings(
+                    model=os.environ.get(_RAG_EMBED_MODEL_ENV, _RAG_EMBED_MODEL_DEFAULT),
+                    api_key=api_key,
+                    output_dimensionality=self._embedding_dimensions,
+                )
+            except Exception as exc:
+                raise CatalogTransportError(
+                    "the product catalog embedding client could not start"
+                ) from exc
+        return self._embeddings
+
+    def _fetch_all(self, statement: str, parameters: tuple[object, ...]) -> list[Mapping[str, Any]]:
+        connection: Any | None = None
+        try:
+            connection = self._connect(self._connection_string)
+            with connection.cursor() as cursor:
+                cursor.execute(statement, parameters)
+                return list(cursor.fetchall())
+        except CatalogTransportError:
+            raise
+        except Exception as exc:
+            raise CatalogTransportError("the product catalog could not be reached") from exc
+        finally:
+            if connection is not None:
+                with suppress(Exception):
+                    connection.close()
+
+
+def _connect_postgres(connection_string: str) -> Any:
+    """Connect lazily so local JSON runs do not require the PostgreSQL driver."""
+    from psycopg import connect
+    from psycopg.rows import dict_row
+
+    return connect(connection_string, connect_timeout=8, row_factory=dict_row)
+
+
+def _vector_literal(vector: list[float]) -> str:
+    """Format a pgvector literal after the numeric values have been validated."""
+    return "[" + ",".join(str(float(value)) for value in vector) + "]"
+
+
+def _record_from_rag_row(row: Mapping[str, Any]) -> CatalogRecord:
+    """Map a pipeline catalog row into the private canonical record."""
+    try:
+        price = row.get("price_amount")
+        return CatalogRecord(
+            product_id=str(row["product_id"]),
+            name=str(row["name"]),
+            model_ref=str(row.get("model_ref") or ""),
+            width=float(row["width"]),
+            depth=float(row["depth"]),
+            height=float(row["height"]),
+            category=str(row["category"]) if row.get("category") is not None else None,
+            price_amount=str(price) if price is not None else None,
+            currency="USD",
+            description=str(row["description"]) if row.get("description") is not None else None,
+            style=str(row["style"]) if row.get("style") is not None else None,
+            deleted=bool(row.get("deleted", False)),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CatalogTransportError("the product catalog returned an invalid row") from exc
+
+
+def _rag_embedding_dimensions() -> int:
+    value = os.environ.get(_RAG_EMBEDDING_DIMENSIONS_ENV)
+    if value is None:
+        return _RAG_EMBEDDING_DIMENSIONS_DEFAULT
+    try:
+        dimensions = int(value)
+    except ValueError as exc:
+        raise CatalogTransportError(
+            f"{_RAG_EMBEDDING_DIMENSIONS_ENV} must be a positive integer"
+        ) from exc
+    if dimensions <= 0:
+        raise CatalogTransportError(f"{_RAG_EMBEDDING_DIMENSIONS_ENV} must be a positive integer")
+    return dimensions
+
+
+def build_catalog() -> ProductCatalog:
+    """Build the runtime Product catalog seam.
+
+    ``RAG_CONNECTION_STRING`` selects the PostgreSQL RAG adapter. Otherwise, the
+    path comes from ``LIVINIT_CATALOG_PATH`` or the tracked ``config/catalog.json``.
+    Tests inject an in-memory catalog instead; imports never require a database or
+    catalog file until a live run actually reads it.
+    """
+    connection_string = os.environ.get(_RAG_CONNECTION_STRING_ENV)
+    if connection_string:
+        return PostgresRagCatalog(
+            connection_string,
+            embedding_dimensions=_rag_embedding_dimensions(),
+        )
     override = os.environ.get(_CATALOG_PATH_ENV)
     path = Path(override) if override else _default_catalog_path()
     return JsonFileCatalog(path)

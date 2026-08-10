@@ -12,6 +12,8 @@ Before geometric checks, deterministic code verifies that the proposal can becom
 - One stable Product Instance for every selected quantity.
 - One placement per Product Instance.
 - No placement referencing an unknown Product or Product Instance.
+- Every explicitly requested first-slice Product type (sofa, coffee table, or rug)
+  represented by an eligible Product Instance.
 
 An unknown, invented, deleted, dead-linked, or otherwise ineligible Product identity is a Validation Issue. Catalog transport failure is a `run_failed` infrastructure error. All prerequisite issues follow the same one-repair budget as geometric issues. Missing numbers are never interpreted as zero.
 
@@ -80,6 +82,11 @@ The same policy applies to initial proposals, repair proposals, and final Valida
 ### Completeness
 
 Every selected quantity has exactly one Product Instance and placement. Every Product Instance references its selected Product Snapshot.
+
+For the first-slice demo vocabulary, an explicit request for a sofa/couch, coffee
+table, or rug/carpet/runner must include a hydrated Product in the corresponding
+catalog category. A partial proposal is repaired rather than reported as a validated
+success. Broader semantic brief interpretation remains model-owned and deferred.
 
 For `new_design`, Product Selection is non-empty. For `move_product_instances`, deterministic Candidate construction copies the baseline and changes only requested existing targets. Whether the resulting Candidate needs any operations is decided by the later diff.
 

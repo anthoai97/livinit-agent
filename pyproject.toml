@@ -9,6 +9,7 @@ dependencies = [
     "langchain-openai",
     "langchain-google-genai",
     "langchain-anthropic",
+    "psycopg[binary]>=3.2",
     "pydantic>=2",
 ]
 
