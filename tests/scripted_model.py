@@ -24,8 +24,11 @@ OutputT = TypeVar("OutputT", bound=BaseModel)
 
 
 class ScriptedStructuredModel:
-    def __init__(self, responses: Sequence[BaseModel]) -> None:
+    def __init__(
+        self, responses: Sequence[BaseModel], *, raises: Exception | None = None
+    ) -> None:
         self._responses = list(responses)
+        self._raises = raises
         self.calls: list[type[BaseModel]] = []
 
     @property
@@ -34,6 +37,8 @@ class ScriptedStructuredModel:
 
     def parse(self, messages: Sequence[BaseMessage], schema: type[OutputT]) -> OutputT:
         self.calls.append(schema)
+        if self._raises is not None:
+            raise self._raises
         if not self._responses:
             raise AssertionError("ScriptedStructuredModel ran out of scripted responses")
         response = self._responses.pop(0)

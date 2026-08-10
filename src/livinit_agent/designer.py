@@ -48,11 +48,30 @@ class DesignAnswer(BaseModel):
     )
 
 
+class InstanceContext(BaseModel):
+    """A compact baseline Product Instance + Product Snapshot fact for a question.
+
+    The projection the Designer answers from — never the whole Studio document, raw
+    Product rows, image/model references, or credentials.
+    """
+
+    entity_id: str
+    product: str
+    category: str | None = None
+    width: float
+    depth: float
+    height: float
+    price_amount: str | None = None
+    currency: str | None = None
+    position: Vec3
+
+
 class AnswerRequest(BaseModel):
     """Bounded, model-visible context for one design question."""
 
     message: str
     room_summary: str
+    instances: list[InstanceContext] = Field(default_factory=list)
     recent_messages: list[str] = Field(default_factory=list)
 
 
@@ -118,8 +137,21 @@ _MOVE_SYSTEM_PROMPT = (
 )
 
 
+def _render_instance(fact: InstanceContext) -> str:
+    name = f"{fact.product} ({fact.category})" if fact.category else fact.product
+    dimensions = f"{fact.width:g}m x {fact.depth:g}m x {fact.height:g}m"
+    if fact.price_amount is None:
+        price = "price unknown"
+    else:
+        price = f"{fact.price_amount} {fact.currency}" if fact.currency else fact.price_amount
+    return f"- {fact.entity_id}: {name}, {dimensions}, {price}, position={fact.position}"
+
+
 def _render_answer_prompt(request: AnswerRequest) -> str:
     parts = [f"Current room: {request.room_summary}"]
+    if request.instances:
+        instances = "\n".join(_render_instance(fact) for fact in request.instances)
+        parts.append(f"Product instances:\n{instances}")
     if request.recent_messages:
         history = "\n".join(f"- {message}" for message in request.recent_messages)
         parts.append(f"Earlier user-visible messages:\n{history}")
@@ -173,6 +205,8 @@ class LangChainDesigner:
             result = agent.invoke({"messages": [HumanMessage(content=prompt_text)]})
         except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
             raise DesignerLimitError(str(exc)) from exc
+        except Exception as exc:  # provider, invocation, or structured-output failure
+            raise DesignerError(f"The designer invocation failed: {exc}") from exc
 
         structured = result.get("structured_response")
         if not isinstance(structured, response_format):

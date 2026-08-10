@@ -21,6 +21,15 @@ OutputT = TypeVar("OutputT", bound=BaseModel)
 DEFAULT_MODEL = "google_genai:gemini-3.5-flash-lite"
 
 
+class ModelError(Exception):
+    """A model request failed (provider, invocation, or structured-output failure).
+
+    The seam translates any framework/provider exception into this one domain error
+    so callers map every model failure to a single stable ``run_failed`` result
+    rather than letting a raw provider exception escape the graph.
+    """
+
+
 class StructuredModel(Protocol):
     def parse(self, messages: Sequence[BaseMessage], schema: type[OutputT]) -> OutputT:
         """Run one model request and return an instance of ``schema``."""
@@ -34,8 +43,11 @@ class LangChainModel:
         self._model = model
 
     def parse(self, messages: Sequence[BaseMessage], schema: type[OutputT]) -> OutputT:
-        structured = self._model.with_structured_output(schema)
-        return cast(OutputT, structured.invoke(list(messages)))
+        try:
+            structured = self._model.with_structured_output(schema)
+            return cast(OutputT, structured.invoke(list(messages)))
+        except Exception as exc:  # provider, invocation, or structured-output failure
+            raise ModelError(str(exc)) from exc
 
 
 def build_chat_model() -> BaseChatModel:

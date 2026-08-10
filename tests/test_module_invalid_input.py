@@ -12,7 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from livinit_agent.graph import build_design_conversation
 
-from .factories import studio_document
+from .factories import asset_snapshot, design_entity, studio_document
 
 _L_SHAPE = {
     "room_area": [4.0, 3.0],
@@ -62,3 +62,19 @@ def test_negative_revision_returns_invalid_input() -> None:
 def test_invalid_input_carries_no_operation_batch() -> None:
     result = _run({"message": "", "baseline": studio_document(), "baseline_revision": 0})
     assert "batch" not in result
+
+
+def test_unusable_baseline_product_dimensions_return_invalid_input() -> None:
+    baseline = studio_document(
+        entities={"ent-1": design_entity(snapshot=asset_snapshot(width=0.0))}
+    )
+    result = _run({"message": "move the sofa", "baseline": baseline, "baseline_revision": 0})
+    assert result["result"] == "invalid_input"
+    assert result["code"] == "invalid_product_facts"
+
+
+def test_unusable_baseline_transform_scale_returns_invalid_input() -> None:
+    baseline = studio_document(entities={"ent-1": design_entity(scale=(0.0, 1.0, 1.0))})
+    result = _run({"message": "move the sofa", "baseline": baseline, "baseline_revision": 0})
+    assert result["result"] == "invalid_input"
+    assert result["code"] == "invalid_product_facts"

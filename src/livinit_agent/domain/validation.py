@@ -8,6 +8,7 @@ policy follows ``docs/VALIDATION.md``.
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal, InvalidOperation
 
 from livinit_agent.contracts.io import KnownCost, ValidationIssue, ValidationReport
@@ -93,6 +94,31 @@ def _preserved_facts_issues(
     return issues
 
 
+def _numeric_transform_issues(candidate: StudioDesignDocument) -> list[ValidationIssue]:
+    """Reject non-finite position/rotation or non-positive scale before geometry runs.
+
+    Footprint geometry multiplies by scale and rotates by yaw; a non-finite component
+    or a non-positive scale would produce a degenerate footprint or poison the area
+    math, so these are caught first and reported as a repairable Validation Issue.
+    """
+    issues: list[ValidationIssue] = []
+    for entity_id, entity in candidate.entities.items():
+        transform = entity.transform
+        finite = all(math.isfinite(c) for c in (*transform.position, *transform.rotation))
+        positive_scale = all(math.isfinite(c) and c > 0.0 for c in transform.scale)
+        if not (finite and positive_scale):
+            issues.append(
+                ValidationIssue(
+                    rule="numeric_transform",
+                    identities=[entity_id],
+                    evidence="non-finite position/rotation or non-positive scale",
+                    explanation=f"{entity_id} has a non-finite transform component or "
+                    "a non-positive scale.",
+                )
+            )
+    return issues
+
+
 def _geometry_issues(
     candidate: StudioDesignDocument, room: NormalizedRoom
 ) -> list[ValidationIssue]:
@@ -151,6 +177,7 @@ MOVE_CHECKS = [
     "unknown_target",
     "preserved_facts",
     "budget_preserved",
+    "numeric_transform",
     "room_bounds",
     "product_collision",
     "door_clearance",
@@ -186,6 +213,13 @@ def validate_move(
                 explanation="A move must preserve the baseline Known Cost exactly.",
             )
         )
+
+    # Numeric transforms are checked before geometry: a non-finite or non-positive
+    # scale would poison the footprint math, so skip geometry when any is present.
+    numeric_issues = _numeric_transform_issues(candidate)
+    if numeric_issues:
+        issues.extend(numeric_issues)
+        return ValidationReport(status="fail", checks=MOVE_CHECKS, issues=issues)
 
     issues.extend(_geometry_issues(candidate, room))
 

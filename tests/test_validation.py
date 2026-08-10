@@ -100,6 +100,43 @@ def test_solid_blocking_a_door_fails_door_clearance() -> None:
     assert any(issue.rule == "door_clearance" for issue in report.issues)
 
 
+def test_non_positive_scale_fails_numeric_transform() -> None:
+    baseline = _doc({"ent-1": design_entity(position=(2.0, 1.5, 0.0))})
+    report = _validate(
+        baseline, MoveProposal(targets=[MoveTarget(entity_id="ent-1", scale=(0.0, 1.0, 1.0))])
+    )
+    assert report.status == "fail"
+    assert any(issue.rule == "numeric_transform" for issue in report.issues)
+
+
+def test_non_finite_position_fails_numeric_transform() -> None:
+    baseline = _doc({"ent-1": design_entity(position=(2.0, 1.5, 0.0))})
+    report = _validate(
+        baseline,
+        MoveProposal(targets=[MoveTarget(entity_id="ent-1", position=(float("nan"), 1.5, 0.0))]),
+    )
+    assert report.status == "fail"
+    assert any(issue.rule == "numeric_transform" for issue in report.issues)
+
+
+def test_numeric_transform_issue_short_circuits_geometry() -> None:
+    # A non-positive scale is checked before footprint geometry, so an otherwise
+    # out-of-bounds placement never reaches the room-bounds check.
+    baseline = _doc({"ent-1": design_entity(position=(2.0, 1.5, 0.0))})
+    report = _validate(
+        baseline,
+        MoveProposal(
+            targets=[
+                MoveTarget(entity_id="ent-1", position=(99.0, 1.5, 0.0), scale=(0.0, 1.0, 1.0))
+            ]
+        ),
+    )
+    assert report.status == "fail"
+    rules = {issue.rule for issue in report.issues}
+    assert "numeric_transform" in rules
+    assert "room_bounds" not in rules
+
+
 def test_known_cost_sums_prices() -> None:
     baseline = _doc({"ent-1": design_entity()})  # price 499.00
     cost = known_cost(baseline)

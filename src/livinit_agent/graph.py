@@ -1,16 +1,18 @@
 """The Design Conversation Module graph, registered in ``langgraph.json``.
 
-Flow so far (new_design / move handlers arrive in tickets 04/06):
+Flow (the new_design handler arrives in ticket 06):
 
     START -> prepare_turn -> (invalid baseline) -----------------> END
                           \\-> classify -> new_design ------------> not_implemented -> END
-                                        -> move_product_instances -> not_implemented -> END
+                                        -> move_product_instances -> move_products -> END
                                         -> design_question --------> answer_question -> END
                                         -> unsupported_or_unclear --> unsupported -> END
+                                        -> (classifier failure) ---> END  (run_failed)
 
-``prepare_turn`` runs before any model, so a malformed document or unsupported room
-returns ``invalid_input`` without a model request. Classification returns data only;
-LangGraph — not the model — selects the next branch.
+``prepare_turn`` runs before any model, so a malformed document, an unsupported room,
+or unusable baseline Product facts return ``invalid_input`` without a model request.
+Classification returns data only; LangGraph — not the model — selects the next branch.
+A classifier failure surfaces as ``run_failed`` and routes straight to END.
 
 The exported ``graph`` is compiled without a checkpointer (Agent Server injects
 persistence). Direct tests compile ``build_design_conversation()`` with an
@@ -47,6 +49,7 @@ from livinit_agent.designer import (
     Designer,
     DesignerError,
     DesignerLimitError,
+    InstanceContext,
     InstanceFact,
     MoveProposal,
     MoveRequest,
@@ -54,6 +57,7 @@ from livinit_agent.designer import (
     RepairContext,
     build_designer,
 )
+from livinit_agent.domain.baseline import check_baseline_products
 from livinit_agent.domain.candidate import build_move_candidate
 from livinit_agent.domain.diff import (
     UnsupportedOperationError,
@@ -63,10 +67,13 @@ from livinit_agent.domain.diff import (
 from livinit_agent.domain.digest import baseline_digest
 from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
 from livinit_agent.domain.validation import known_cost, validate_move
-from livinit_agent.model import StructuredModel, build_model
+from livinit_agent.model import ModelError, StructuredModel, build_model
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
+# Bound on Product Instances detailed in model-visible question context. The true
+# total is always in the Room summary, so a capped detail list stays faithful.
+MAX_CONTEXT_INSTANCES = 50
 # One Proposed Operation Batch permits 1-50 operations.
 MAX_BATCH_OPERATIONS = 50
 
@@ -107,6 +114,30 @@ def _render_issue(issue: ValidationIssue) -> str:
 
 def _append_messages(existing: list[str] | None, new: list[str]) -> list[str]:
     return (existing or []) + list(new)
+
+
+def _instance_context(document: StudioDesignDocument) -> list[InstanceContext]:
+    """A bounded, compact per-instance projection for a question.
+
+    Field-narrowed (never the whole Studio document) and count-bounded. The true
+    total instance count is always conveyed separately by ``room_summary``, so a
+    capped detail list stays faithful about how many products the room holds.
+    """
+    entities = list(document.entities.items())[:MAX_CONTEXT_INSTANCES]
+    return [
+        InstanceContext(
+            entity_id=entity_id,
+            product=entity.asset_snapshot.name,
+            category=entity.asset_snapshot.category,
+            width=entity.asset_snapshot.width,
+            depth=entity.asset_snapshot.depth,
+            height=entity.asset_snapshot.height,
+            price_amount=entity.asset_snapshot.price_amount,
+            currency=entity.asset_snapshot.currency,
+            position=entity.transform.position,
+        )
+        for entity_id, entity in entities
+    ]
 
 
 class State(TypedDict, total=False):
@@ -168,11 +199,27 @@ def build_design_conversation(
             return {
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
+
+        rejection = check_baseline_products(turn.baseline)
+        if rejection is not None:
+            return {
+                "result": InvalidInput(
+                    code=rejection.code, message=rejection.message
+                ).model_dump(mode="json")
+            }
         return {}
 
     def classify(state: State) -> dict[str, Any]:
         document = StudioDesignDocument.model_validate(state["baseline"])
-        action = classify_request(_model(), state["message"], room_summary(document))
+        try:
+            action = classify_request(_model(), state["message"], room_summary(document))
+        except ModelError:
+            return {
+                "result": RunFailed(
+                    code="classifier_failed",
+                    message="The request could not be classified.",
+                ).model_dump(mode="json")
+            }
         return {"root_action": action}
 
     def answer_question(state: State) -> dict[str, Any]:
@@ -181,6 +228,7 @@ def build_design_conversation(
         request = AnswerRequest(
             message=state["message"],
             room_summary=room_summary(document),
+            instances=_instance_context(document),
             recent_messages=earlier[-MAX_HISTORY_MESSAGES:],
         )
         try:
@@ -260,15 +308,36 @@ def build_design_conversation(
         room: NormalizedRoom,
         proposal: MoveProposal,
     ) -> dict[str, Any] | Repairable:
+        """Evaluate one Candidate, containing every unexpected failure as run_failed.
+
+        Factual failures return a ``Repairable`` (consuming the one repair). An
+        unsupported operation type, replay mismatch, or any *unexpected* construction,
+        diff, or replay exception returns a terminal dict and never consumes repair.
+        """
+        try:
+            return _evaluate_candidate_core(state, baseline, room, proposal)
+        except UnsupportedOperationError:
+            return {"result": _unsupported_operation_result()}
+        except Exception:  # unexpected candidate/diff/replay failure — not repairable
+            return {
+                "result": RunFailed(
+                    code="candidate_evaluation_failed",
+                    message="An unexpected error occurred while evaluating the candidate.",
+                ).model_dump(mode="json")
+            }
+
+    def _evaluate_candidate_core(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+        proposal: MoveProposal,
+    ) -> dict[str, Any] | Repairable:
         candidate = build_move_candidate(baseline, proposal)
         report = validate_move(baseline, candidate, proposal, room)
         if report.status == "fail":
             return Repairable(prior_targets=proposal.targets, issues=report.issues)
 
-        try:
-            operations = diff_move_operations(baseline, candidate)
-        except UnsupportedOperationError:
-            return {"result": _unsupported_operation_result()}
+        operations = diff_move_operations(baseline, candidate)
 
         if not operations:
             return {
@@ -288,10 +357,7 @@ def build_design_conversation(
             )
             return Repairable(prior_targets=proposal.targets, issues=[size_issue])
 
-        try:
-            replayed = apply_operations(baseline, operations)
-        except UnsupportedOperationError:
-            return {"result": _unsupported_operation_result()}
+        replayed = apply_operations(baseline, operations)
 
         if baseline_digest(replayed) != baseline_digest(candidate):
             return {
@@ -347,6 +413,9 @@ def build_design_conversation(
         return "end" if state.get("result") else "classify"
 
     def route_action(state: State) -> str:
+        # A classifier failure sets a terminal result and no root_action; go to END.
+        if state.get("result"):
+            return "end"
         return state["root_action"]
 
     builder: StateGraph[State, Any, Any, Any] = StateGraph(State)
@@ -365,6 +434,7 @@ def build_design_conversation(
         "classify",
         route_action,
         {
+            "end": END,
             "new_design": "not_implemented",
             "move_product_instances": "move_products",
             "design_question": "answer_question",

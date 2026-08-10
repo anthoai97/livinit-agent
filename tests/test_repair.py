@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from livinit_agent.classify import Classification
@@ -35,6 +36,7 @@ def _run(
 _OUT_OF_BOUNDS = MoveProposal(targets=[MoveTarget(entity_id="ent-1", position=(3.95, 1.5, 0.0))])
 _VALID = MoveProposal(targets=[MoveTarget(entity_id="ent-1", position=(1.5, 1.5, 0.0))])
 _UNKNOWN = MoveProposal(targets=[MoveTarget(entity_id="ghost", position=(1.0, 1.0, 0.0))])
+_BAD_SCALE = MoveProposal(targets=[MoveTarget(entity_id="ent-1", scale=(0.0, 1.0, 1.0))])
 
 
 def test_first_failure_is_repaired_into_a_validated_candidate() -> None:
@@ -66,6 +68,46 @@ def test_infrastructure_failure_never_invokes_repair() -> None:
     assert result["result"] == "run_failed"
     assert result["code"] == "designer_failed"
     assert len(designer.move_requests) == 1  # repair not invoked
+
+
+# --- Numeric transform issues use the one-repair budget (ticket 04 + 05) ----------
+
+
+def test_numeric_transform_issue_is_repaired_into_a_validated_candidate() -> None:
+    result, designer, _ = _run(furnished_document(), move=[_BAD_SCALE, _VALID])
+
+    assert result["result"] == "validated_candidate"
+    # A numeric transform issue is repairable, so exactly one repair is spent.
+    assert len(designer.move_requests) == 2
+    assert designer.move_requests[1].repair is not None
+    assert designer.move_requests[1].repair.issues
+
+
+def test_numeric_transform_issue_twice_returns_candidate_failed() -> None:
+    result, designer, _ = _run(furnished_document(), move=[_BAD_SCALE, _BAD_SCALE])
+
+    assert result["result"] == "candidate_failed"
+    assert any(issue["rule"] == "numeric_transform" for issue in result["issues"])
+    assert "batch" not in result
+    assert len(designer.move_requests) == 2
+
+
+def test_unexpected_evaluation_failure_returns_run_failed_without_repair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate an unexpected internal fault in the diff step (a genuine bug would look
+    # like this). It must terminate as run_failed and must NOT consume the repair.
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("diff exploded")
+
+    monkeypatch.setattr("livinit_agent.graph.diff_move_operations", _boom)
+
+    result, designer, _ = _run(furnished_document(), move=_VALID)
+
+    assert result["result"] == "run_failed"
+    assert result["code"] == "candidate_evaluation_failed"
+    assert "batch" not in result
+    assert len(designer.move_requests) == 1  # repair not consumed
 
 
 # --- Candidate Size Issue (>50 operations) ---------------------------------------
