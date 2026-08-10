@@ -15,10 +15,14 @@ ineligible identity, which is a deterministic (repairable) proposal issue.
 
 from __future__ import annotations
 
+import json
 import math
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
@@ -228,12 +232,92 @@ class InMemoryCatalog:
         return None
 
 
-def build_catalog() -> ProductCatalog:
-    """Build the runtime Product catalog seam.
+_CATALOG_PATH_ENV = "LIVINIT_CATALOG_PATH"
 
-    The first slice ships an in-memory catalog; ticket 07 replaces this with the
-    supplied RAG/catalog Adapter behind the same :class:`ProductCatalog` seam
-    without changing the Designer or Module. It starts empty until that Adapter (or
-    a seeded fixture) is wired.
+
+def _default_catalog_path() -> Path:
+    # Repo layout: src/livinit_agent/catalog.py -> parents[2] is the repo root.
+    return Path(__file__).resolve().parents[2] / "config" / "catalog.json"
+
+
+def _record_from_mapping(item: Mapping[str, Any]) -> CatalogRecord:
+    """Map one tracked catalog row to a :class:`CatalogRecord`.
+
+    Structural problems (missing required keys, non-numeric dimensions) raise, so a
+    malformed file becomes a transport failure. Values that are merely *ineligible*
+    (empty ``model_ref``, non-positive dimensions, ``deleted``) parse fine and are
+    dropped by the deterministic eligibility check, not by parsing.
     """
-    return InMemoryCatalog([])
+    return CatalogRecord(
+        product_id=str(item["product_id"]),
+        name=str(item["name"]),
+        model_ref=str(item.get("model_ref", "")),
+        width=float(item["width"]),
+        depth=float(item["depth"]),
+        height=float(item["height"]),
+        category=item.get("category"),
+        price_amount=item.get("price_amount"),
+        currency=item.get("currency"),
+        description=item.get("description"),
+        style=item.get("style"),
+        keywords=tuple(item.get("keywords", ())),
+        deleted=bool(item.get("deleted", False)),
+    )
+
+
+class JsonFileCatalog:
+    """Runtime :class:`ProductCatalog` backed by a tracked JSON catalog file.
+
+    Records load lazily and are cached; retrieval, detail, and hydration reuse the
+    in-memory engine, so this Adapter satisfies exactly the behavior the in-memory
+    catalog is tested against. A missing or malformed file, or any read error,
+    raises :class:`CatalogTransportError` on use — an infrastructure failure the
+    graph maps to ``run_failed`` without consuming Candidate repair or exposing the
+    underlying path.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._engine: InMemoryCatalog | None = None
+
+    def _engine_or_load(self) -> InMemoryCatalog:
+        if self._engine is None:
+            try:
+                raw = json.loads(self._path.read_text(encoding="utf-8"))
+                if not isinstance(raw, list):
+                    raise ValueError("catalog file must contain a JSON array of products")
+                records = [_record_from_mapping(item) for item in raw]
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise CatalogTransportError("the product catalog could not be read") from exc
+            self._engine = InMemoryCatalog(records)
+        return self._engine
+
+    def search(
+        self,
+        query: str,
+        *,
+        max_price_usd: Decimal | None = None,
+        max_width: float | None = None,
+        max_depth: float | None = None,
+    ) -> list[CatalogProduct]:
+        return self._engine_or_load().search(
+            query, max_price_usd=max_price_usd, max_width=max_width, max_depth=max_depth
+        )
+
+    def get_details(self, product_id: str) -> CatalogProduct | None:
+        return self._engine_or_load().get_details(product_id)
+
+    def hydrate(self, product_id: str) -> HydratedProduct | None:
+        return self._engine_or_load().hydrate(product_id)
+
+
+def build_catalog() -> ProductCatalog:
+    """Build the runtime Product catalog seam: the tracked JSON-file Adapter.
+
+    The path comes from ``LIVINIT_CATALOG_PATH`` or the tracked ``config/catalog.json``.
+    Tests inject an in-memory catalog instead; the graph and imports never require
+    the file to exist until a live run actually reads it.
+    """
+    override = os.environ.get(_CATALOG_PATH_ENV)
+    path = Path(override) if override else _default_catalog_path()
+    return JsonFileCatalog(path)
