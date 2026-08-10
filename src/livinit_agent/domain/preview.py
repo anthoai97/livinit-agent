@@ -15,7 +15,7 @@ import base64
 
 from livinit_agent.contracts.io import PreviewResult
 from livinit_agent.contracts.studio import StudioDesignDocument
-from livinit_agent.domain.geometry import footprint
+from livinit_agent.domain.geometry import entity_footprint
 
 _SCALE = 100.0  # pixels per metre
 
@@ -31,14 +31,7 @@ def _render_svg(candidate: StudioDesignDocument) -> str:
     ]
     # Canonical id order: the source ordering of entities never affects the render.
     for entity_id in sorted(candidate.entities):
-        entity = candidate.entities[entity_id]
-        polygon = footprint(
-            entity.transform.position,
-            entity.transform.rotation,
-            entity.transform.scale,
-            width=entity.asset_snapshot.width,
-            depth=entity.asset_snapshot.depth,
-        )
+        polygon = entity_footprint(candidate.entities[entity_id])
         # Flip Y so +Y (room "up") renders toward the top of the image.
         points = " ".join(
             f"{x * _SCALE:.2f},{(depth - y) * _SCALE:.2f}" for x, y in polygon

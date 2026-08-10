@@ -124,6 +124,18 @@ def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
     return {"result": RunFailed(code="designer_failed", message=detail).model_dump(mode="json")}
 
 
+_CompletedResult = Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed
+
+
+def _completed(user_message: str, result: _CompletedResult) -> dict[str, Any]:
+    """A completed conversational turn: the terminal result plus the appended pair of
+    the user message and the terminal user-facing response."""
+    return {
+        "result": result.model_dump(mode="json"),
+        "messages": [user_message, result.message],
+    }
+
+
 def _render_issue(issue: ValidationIssue) -> str:
     """A complete, model-visible rendering of one deterministic issue for repair."""
     parts = [f"{issue.rule}: {issue.explanation}"]
@@ -152,7 +164,7 @@ def _run_with_one_repair(
     failed = CandidateFailed(
         root_action=root_action, issues=second.issues, message=failure_message
     )
-    return {"result": failed.model_dump(mode="json"), "messages": [user_message, failed.message]}
+    return _completed(user_message, failed)
 
 
 def _preview(candidate: StudioDesignDocument) -> PreviewResult:
@@ -350,12 +362,9 @@ def build_design_conversation(
             return _model_config_failed(exc)
         except DesignerError as exc:
             return _designer_run_failed(exc, "The designer could not produce an answer.")
-        return {
-            "result": Answer(message=answer.answer, evidence=answer.evidence).model_dump(
-                mode="json"
-            ),
-            "messages": [state["message"], answer.answer],
-        }
+        return _completed(
+            state["message"], Answer(message=answer.answer, evidence=answer.evidence)
+        )
 
     # --- move_product_instances ---------------------------------------------------
 
@@ -437,14 +446,13 @@ def build_design_conversation(
 
         operations = diff_move_operations(baseline, candidate)
         if not operations:
-            no_change = NoChange(
-                root_action="move_product_instances",
-                message="The requested move is already satisfied by the baseline.",
+            return _completed(
+                state["message"],
+                NoChange(
+                    root_action="move_product_instances",
+                    message="The requested move is already satisfied by the baseline.",
+                ),
             )
-            return {
-                "result": no_change.model_dump(mode="json"),
-                "messages": [state["message"], no_change.message],
-            }
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
                 issues=[_size_issue(len(operations), "move")], build_repair=make_repair
@@ -469,10 +477,7 @@ def build_design_conversation(
             preview=_preview(candidate),
             message="Here is the updated layout.",
         )
-        return {
-            "result": result.model_dump(mode="json"),
-            "messages": [state["message"], result.message],
-        }
+        return _completed(state["message"], result)
 
     # --- new_design ---------------------------------------------------------------
 
@@ -480,14 +485,13 @@ def build_design_conversation(
         baseline = StudioDesignDocument.model_validate(state["baseline"])
         if baseline.entities:
             # new_design requires an empty room; a furnished baseline is out of slice.
-            unsupported_result = Unsupported(
-                message="A new design requires an empty room, but this baseline already "
-                "contains product instances.",
+            return _completed(
+                state["message"],
+                Unsupported(
+                    message="A new design requires an empty room, but this baseline "
+                    "already contains product instances.",
+                ),
             )
-            return {
-                "result": unsupported_result.model_dump(mode="json"),
-                "messages": [state["message"], unsupported_result.message],
-            }
         room = normalize_room(baseline.room.geometry)
         if isinstance(room, RoomRejection):  # defensive: prepare_turn already validated
             return {
@@ -583,14 +587,13 @@ def build_design_conversation(
 
         operations = diff_new_design_operations(baseline, candidate)
         if not operations:  # defensive: a validated, non-empty selection always adds
-            no_change = NoChange(
-                root_action="new_design",
-                message="The requested design matches the current empty room.",
+            return _completed(
+                state["message"],
+                NoChange(
+                    root_action="new_design",
+                    message="The requested design matches the current empty room.",
+                ),
             )
-            return {
-                "result": no_change.model_dump(mode="json"),
-                "messages": [state["message"], no_change.message],
-            }
         if len(operations) > MAX_BATCH_OPERATIONS:
             return Repairable(
                 issues=[_size_issue(len(operations), "design")], build_repair=make_repair
@@ -617,10 +620,7 @@ def build_design_conversation(
             preview=_preview(candidate),
             message="Here is a new design for your room.",
         )
-        return {
-            "result": result.model_dump(mode="json"),
-            "messages": [state["message"], result.message],
-        }
+        return _completed(state["message"], result)
 
     # --- shared terminal results --------------------------------------------------
 
@@ -650,13 +650,13 @@ def build_design_conversation(
         )
 
     def unsupported(state: State) -> dict[str, Any]:
-        result = Unsupported(
-            message="This request is outside the first slice or too unclear to act on safely.",
+        return _completed(
+            state["message"],
+            Unsupported(
+                message="This request is outside the first slice or too unclear to act "
+                "on safely.",
+            ),
         )
-        return {
-            "result": result.model_dump(mode="json"),
-            "messages": [state["message"], result.message],
-        }
 
     def after_prepare(state: State) -> str:
         return "end" if state.get("result") else "classify"

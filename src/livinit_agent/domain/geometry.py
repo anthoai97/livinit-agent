@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 
-from livinit_agent.contracts.studio import Vec3
+from livinit_agent.contracts.studio import DesignEntity, Vec3
 
 Point = tuple[float, float]
 Polygon = list[Point]
@@ -41,6 +41,21 @@ def footprint(
         (position[0] + dx * cos_a - dy * sin_a, position[1] + dx * sin_a + dy * cos_a)
         for dx, dy in local
     ]
+
+
+def entity_footprint(entity: DesignEntity) -> Polygon:
+    """The oriented floor rectangle for one placed Product Instance.
+
+    The single place that knows how a ``DesignEntity`` maps to a footprint (Product
+    dimensions + Instance transform), shared by Validation and the Preview.
+    """
+    return footprint(
+        entity.transform.position,
+        entity.transform.rotation,
+        entity.transform.scale,
+        width=entity.asset_snapshot.width,
+        depth=entity.asset_snapshot.depth,
+    )
 
 
 def axis_bounds(polygon: Polygon) -> tuple[float, float, float, float]:

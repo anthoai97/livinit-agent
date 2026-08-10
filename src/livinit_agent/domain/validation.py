@@ -16,9 +16,8 @@ from livinit_agent.contracts.studio import DesignEntity, StudioDesignDocument
 from livinit_agent.designer import MoveProposal, NewDesignProposal
 from livinit_agent.domain.geometry import (
     AREA_EPSILON,
-    Polygon,
     door_clear_zone,
-    footprint,
+    entity_footprint,
     intersection_area,
     within_room,
 )
@@ -33,18 +32,6 @@ def _normalize_category(category: str | None) -> str:
 
 def is_surface_covering(entity: DesignEntity) -> bool:
     return _normalize_category(entity.asset_snapshot.category) in SURFACE_COVERING_CATEGORIES
-
-
-def _entity_footprint(entity: DesignEntity) -> Polygon:
-    snapshot = entity.asset_snapshot
-    transform = entity.transform
-    return footprint(
-        transform.position,
-        transform.rotation,
-        transform.scale,
-        width=snapshot.width,
-        depth=snapshot.depth,
-    )
 
 
 def known_cost(document: StudioDesignDocument) -> KnownCost:
@@ -123,7 +110,7 @@ def _geometry_issues(
     candidate: StudioDesignDocument, room: NormalizedRoom
 ) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
-    footprints = {eid: _entity_footprint(e) for eid, e in candidate.entities.items()}
+    footprints = {eid: entity_footprint(e) for eid, e in candidate.entities.items()}
     solids = {
         eid: fp
         for eid, fp in footprints.items()
