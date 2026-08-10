@@ -1,10 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0021
 ---
 
 # Rerun only affected downstream work
 
-When a Design Artifact in the Working Design changes, the graph reruns only its affected owners and the downstream checks required to produce a valid result. The prototype does not require strict artifact revision numbers or a production dependency registry.
+When a Design Artifact changed, the graph was designed to rerun only affected owners and downstream checks. ADR-0021 replaces targeted repair scheduling with one complete Candidate regeneration in the first slice.
 
 ## Consequences
 

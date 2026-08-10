@@ -1,0 +1,75 @@
+# Local Development
+
+The LangGraph Agent Server is the only first-slice runtime surface. It provides the local API, thread persistence, streaming, hot reload, and LangSmith Studio integration without a custom FastAPI application.
+
+Official setup: [LangGraph Studio — Set up local Agent Server](https://docs.langchain.com/oss/python/langgraph/studio#set-up-local-agent-server).
+
+## Prerequisites
+
+- Python 3.11 or newer.
+- `uv`.
+- Project dependencies installed from `pyproject.toml`.
+- `langgraph-cli[inmem]` as a development dependency.
+- LangSmith API key for Studio connectivity.
+- Gemini credentials for live runs.
+
+Deterministic tests require no LangSmith or model credentials.
+
+## Environment
+
+Create an uncommitted `.env`:
+
+```dotenv
+LANGSMITH_API_KEY=lsv2...
+LANGSMITH_TRACING=false
+GEMINI_API_KEY=...
+LIVINIT_MODEL=google_genai:gemini-3.5-flash-lite
+```
+
+`LANGSMITH_TRACING=false` keeps trace data from leaving the local server. Never commit `.env` or credentials.
+
+## Graph registration
+
+Root `langgraph.json` registers the server-managed graph:
+
+```json
+{
+  "dependencies": ["."],
+  "graphs": {
+    "design_conversation": "./src/livinit_agent/graph.py:graph"
+  },
+  "env": ".env"
+}
+```
+
+The exported `graph` is compiled without an application checkpointer; Agent Server handles persistence. The same graph builder accepts an explicit checkpointer for direct integration tests.
+
+## Run
+
+```shell
+uv sync --dev
+uv run langgraph dev
+```
+
+Expected endpoints:
+
+- Agent Server: `http://127.0.0.1:2024`
+- Studio: `https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024`
+
+Use `uv run langgraph dev --tunnel` for Safari or networks that block localhost Studio connections.
+
+## Verification
+
+Before calling the first slice complete, verify:
+
+1. New Design reaches `validated_candidate`.
+2. Move changes only its target Product Instance.
+3. Question and unsupported branches return no operations.
+4. One invalid Candidate receives exactly one complete repair.
+5. Preview failure remains non-blocking.
+6. Product tool and model traces expose bounded context only.
+7. A Designer invocation cannot exceed three model requests or six Product tool calls.
+8. Agent Server restores a thread after restart.
+9. The direct `AsyncSqliteSaver` integration test restores conversation facts, design intent, and the last baseline revision/digest.
+
+Studio is a debugging surface. Executable tests remain authoritative.
