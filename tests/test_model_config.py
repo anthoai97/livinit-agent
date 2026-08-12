@@ -102,6 +102,7 @@ def test_proxy_profile_passes_its_connection_settings(
         "base_url": "http://127.0.0.1:8317/v1",
         "api_key": "proxy-test-key",
         "use_responses_api": True,
+        "timeout": 45.0,
     }
 
 

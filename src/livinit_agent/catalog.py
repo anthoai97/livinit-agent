@@ -27,6 +27,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel
 
+from livinit_agent.runtime_limits import RuntimeLimits
+
 
 class CatalogTransportError(Exception):
     """The catalog could not be reached or read (an infrastructure failure)."""
@@ -530,7 +532,11 @@ def _connect_postgres(connection_string: str) -> Any:
     from psycopg import connect
     from psycopg.rows import dict_row
 
-    return connect(connection_string, connect_timeout=8, row_factory=dict_row)
+    return connect(
+        connection_string,
+        connect_timeout=int(min(8, RuntimeLimits.from_environment().tool_timeout_seconds)),
+        row_factory=dict_row,
+    )
 
 
 def _vector_literal(vector: list[float]) -> str:

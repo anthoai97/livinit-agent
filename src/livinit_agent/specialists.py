@@ -37,6 +37,12 @@ from livinit_agent.contracts.design import (
 from livinit_agent.contracts.studio import AssetSnapshot
 from livinit_agent.designer import MODEL_RUN_LIMIT, TOOL_RUN_LIMIT
 from livinit_agent.domain.hydration import hydrate_selected
+from livinit_agent.runtime_limits import (
+    RuntimeLimitExceeded,
+    RuntimeLimits,
+    ToolTimeoutMiddleware,
+    call_with_timeout,
+)
 from livinit_agent.runtime_skills import (
     RuntimeSkillRegistry,
     RuntimeSkillTrace,
@@ -216,6 +222,7 @@ def run_live_specialist(
         SkillAdvertisementMiddleware(loader),
         ModelCallLimitMiddleware(run_limit=MODEL_RUN_LIMIT, exit_behavior="error"),
         ToolCallLimitMiddleware(run_limit=TOOL_RUN_LIMIT, exit_behavior="error"),
+        ToolTimeoutMiddleware(),
     ]
     agent = create_agent(
         model=model,
@@ -225,11 +232,17 @@ def run_live_specialist(
         middleware=middleware,
     )
     try:
-        result = agent.invoke({"messages": [HumanMessage(content=prompt)]})
+        result = call_with_timeout(
+            lambda: agent.invoke({"messages": [HumanMessage(content=prompt)]}),
+            stage="model",
+            timeout_seconds=RuntimeLimits.from_environment().model_timeout_seconds,
+        )
     except CatalogTransportError:
         # The Orchestrator owns the one technical retry for catalog infrastructure.
         raise
     except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
+        raise SpecialistLimitError(str(exc)) from exc
+    except RuntimeLimitExceeded as exc:
         raise SpecialistLimitError(str(exc)) from exc
     except Exception as exc:
         raise SpecialistError(f"The {role} invocation failed: {exc}") from exc

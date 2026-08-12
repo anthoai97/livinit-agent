@@ -104,6 +104,11 @@ from livinit_agent.repair_routing import (
     route_review_decision,
     route_validation_issues,
 )
+from livinit_agent.runtime_limits import (
+    RuntimeLimitConfigurationError,
+    RuntimeLimitExceeded,
+    start_turn_budget,
+)
 from livinit_agent.spatial_planner import (
     ExistingProductInstanceFact,
     LangChainSpatialPlanner,
@@ -126,6 +131,7 @@ from livinit_agent.specialists import (
     SpecialistError,
     SpecialistLimitError,
 )
+from livinit_agent.tracing import TraceEventName, emit_trace
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
@@ -436,6 +442,7 @@ class State(TypedDict, total=False):
     baseline_revision: int
     max_budget_usd: Any
     decision_response: dict[str, str] | None
+    turn_id: str
     # Application-owned thread State, checkpointed for user-visible continuity: the
     # user-visible messages and the last observed baseline revision + canonical digest.
     # Deterministic reducers/writes only; no model writes here, and no duplicate
@@ -500,6 +507,88 @@ def build_design_conversation(
     )
     review_enabled = designer is None or design_reviewer is not None
 
+    def _trace(
+        state: State,
+        event: TraceEventName,
+        *,
+        run_id: str | None = None,
+        specialist: str | None = None,
+        attempt: int | None = None,
+        artifact_ids: list[str] | None = None,
+        consumed_artifact_ids: list[str] | None = None,
+        loaded_skills: list[Any] | None = None,
+        result: str | None = None,
+        failure_code: str | None = None,
+        retryable: bool | None = None,
+        details: dict[str, str | int | float | bool] | None = None,
+    ) -> None:
+        """Emit redacted, custom-stream-only progress without adding trace State."""
+        turn_id = state.get("turn_id")
+        if not isinstance(turn_id, str):
+            return
+        emit_trace(
+            event,
+            turn_id=turn_id,
+            run_id=run_id,
+            specialist=specialist,
+            attempt=attempt,
+            artifact_ids=artifact_ids,
+            consumed_artifact_ids=consumed_artifact_ids,
+            loaded_skills=loaded_skills,
+            result=result,
+            failure_code=failure_code,
+            retryable=retryable,
+            details=details,
+        )
+
+    def _trace_artifact(state: State, artifact: Any) -> None:
+        provenance = getattr(artifact, "provenance", None)
+        if provenance is None:
+            return
+        _trace(
+            state,
+            "artifact_created",
+            run_id=provenance.run_id,
+            specialist=provenance.producer,
+            attempt=provenance.attempt,
+            artifact_ids=[artifact.artifact_id],
+            consumed_artifact_ids=list(provenance.consumed_artifact_ids),
+            loaded_skills=list(provenance.loaded_skills),
+        )
+        for skill in provenance.loaded_skills:
+            _trace(
+                state,
+                "skill_loaded",
+                run_id=provenance.run_id,
+                specialist=provenance.producer,
+                attempt=provenance.attempt,
+                loaded_skills=[skill],
+            )
+
+    def _trace_specialist_start(
+        state: State, specialist: str, *, run_id: str, attempt: int
+    ) -> None:
+        _trace(state, "specialist_started", run_id=run_id, specialist=specialist, attempt=attempt)
+
+    def _trace_specialist_completed(
+        state: State,
+        specialist: str,
+        *,
+        run_id: str,
+        attempt: int,
+        failure_code: str | None = None,
+    ) -> None:
+        _trace(
+            state,
+            "specialist_completed",
+            run_id=run_id,
+            specialist=specialist,
+            attempt=attempt,
+            result="failed" if failure_code is not None else "completed",
+            failure_code=failure_code,
+            retryable=False if failure_code is not None else None,
+        )
+
     def _model() -> StructuredModel:
         nonlocal resolved_model
         if resolved_model is None:
@@ -553,6 +642,18 @@ def build_design_conversation(
         return resolved_chat_model
 
     def prepare_turn(state: State) -> dict[str, Any]:
+        turn_id = uuid.uuid4().hex
+        try:
+            start_turn_budget()
+        except RuntimeLimitConfigurationError:
+            return {
+                "turn_id": turn_id,
+                "result": RunFailed(
+                    code="runtime_limit_configuration",
+                    message="A configured runtime limit is invalid.",
+                ).model_dump(mode="json"),
+            }
+        _trace({**state, "turn_id": turn_id}, "turn_started")
         development_chat_mode = False
         message = state.get("message")
         baseline = state.get("baseline")
@@ -587,6 +688,7 @@ def build_design_conversation(
             )
         except ValidationError:
             return {
+                "turn_id": turn_id,
                 "result": InvalidInput(
                     code="malformed_input",
                     message="The baseline design document or turn fields are malformed "
@@ -597,12 +699,14 @@ def build_design_conversation(
         room = normalize_room(turn.baseline.room.geometry)
         if isinstance(room, RoomRejection):
             return {
+                "turn_id": turn_id,
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
 
         rejection = check_baseline_products(turn.baseline)
         if rejection is not None:
             return {
+                "turn_id": turn_id,
                 "result": InvalidInput(code=rejection.code, message=rejection.message).model_dump(
                     mode="json"
                 )
@@ -618,6 +722,7 @@ def build_design_conversation(
         if prior_revision is not None:
             if current_revision < prior_revision:
                 return {
+                    "turn_id": turn_id,
                     "result": InvalidInput(
                         code="stale_baseline",
                         message="The baseline revision is older than the last observed "
@@ -626,6 +731,7 @@ def build_design_conversation(
                 }
             if current_revision == prior_revision and current_digest != prior_digest:
                 return {
+                    "turn_id": turn_id,
                     "result": InvalidInput(
                         code="revision_conflict",
                         message="The baseline shares its revision with a different "
@@ -636,6 +742,7 @@ def build_design_conversation(
         # Valid turn: update the last-observed markers and clear any prior terminal
         # result so a resumed thread re-classifies instead of short-circuiting to END.
         return {
+            "turn_id": turn_id,
             "message": turn.message,
             "baseline": turn.baseline.model_dump(mode="json"),
             "baseline_revision": turn.baseline_revision,
@@ -653,17 +760,40 @@ def build_design_conversation(
 
     def classify(state: State) -> dict[str, Any]:
         document = StudioDesignDocument.model_validate(state["baseline"])
+        _trace(state, "classification_started")
         try:
             action = classify_request(_model(), state["message"], room_summary(document))
         except ModelConfigError as exc:
             return _model_config_failed(exc)
+        except RuntimeLimitExceeded:
+            _trace(
+                state,
+                "classification_completed",
+                result="failed",
+                failure_code="model_timeout",
+                retryable=True,
+            )
+            return {
+                "result": RunFailed(
+                    code="model_timeout",
+                    message="The classifier exceeded its model time limit.",
+                ).model_dump(mode="json")
+            }
         except ModelError:
+            _trace(
+                state,
+                "classification_completed",
+                result="failed",
+                failure_code="classifier_failed",
+                retryable=False,
+            )
             return {
                 "result": RunFailed(
                     code="classifier_failed",
                     message="The request could not be classified.",
                 ).model_dump(mode="json")
             }
+        _trace(state, "classification_completed", result=action)
         return {"root_action": action}
 
     def answer_question(state: State) -> dict[str, Any]:
@@ -675,11 +805,27 @@ def build_design_conversation(
             recent_messages=_recent_message_texts(state.get("messages")),
         )
         try:
+            _trace_specialist_start(state, "architect", run_id=state["turn_id"], attempt=1)
             answer = _designer().answer(request)
         except ModelConfigError as exc:
+            _trace_specialist_completed(
+                state,
+                "architect",
+                run_id=state["turn_id"],
+                attempt=1,
+                failure_code="model_unavailable",
+            )
             return _model_config_failed(exc)
         except DesignerError as exc:
+            _trace_specialist_completed(
+                state,
+                "architect",
+                run_id=state["turn_id"],
+                attempt=1,
+                failure_code="designer_failed",
+            )
             return _designer_run_failed(exc, "The designer could not produce an answer.")
+        _trace_specialist_completed(state, "architect", run_id=state["turn_id"], attempt=1)
         return _completed(
             state["message"],
             Answer(message=answer.answer, evidence=answer.evidence),
@@ -761,15 +907,41 @@ def build_design_conversation(
             instances=instances,
         )
         try:
+            _trace_specialist_start(
+                state, "spatial_planner", run_id=request.run_id, attempt=1
+            )
             layout = _spatial_planner().move_products(request)
             validate_move_layout_handoff(request, layout)
             proposal = move_proposal_from_layout(layout)
         except ModelConfigError as exc:
+            _trace_specialist_completed(
+                state,
+                "spatial_planner",
+                run_id=request.run_id,
+                attempt=1,
+                failure_code="model_unavailable",
+            )
             return _model_config_failed(exc)
         except SpecialistLimitError:
+            _trace_specialist_completed(
+                state,
+                "spatial_planner",
+                run_id=request.run_id,
+                attempt=1,
+                failure_code="model_or_tool_limit",
+            )
             return _specialist_run_failed("model_or_tool_limit")
         except SpecialistError:
+            _trace_specialist_completed(
+                state,
+                "spatial_planner",
+                run_id=request.run_id,
+                attempt=1,
+                failure_code="spatial_planner_failed",
+            )
             return _specialist_run_failed("spatial_planner_failed")
+        _trace_specialist_completed(state, "spatial_planner", run_id=request.run_id, attempt=1)
+        _trace_artifact(state, layout)
         evaluated = _evaluate_move(state, baseline, room, proposal)
         if isinstance(evaluated, dict):
             return evaluated
@@ -842,10 +1014,23 @@ def build_design_conversation(
 
         candidate = build_move_candidate(baseline, proposal)
         report = validate_move(baseline, candidate, proposal, room)
+        _trace(
+            state,
+            "validation_completed",
+            result=report.status,
+            details={"issue_count": len(report.issues)},
+        )
         if report.status == "fail":
             return Repairable(issues=report.issues, build_repair=make_repair)
 
+        _trace(state, "diff_started")
         operations = diff_move_operations(baseline, candidate)
+        _trace(
+            state,
+            "diff_completed",
+            result="completed",
+            details={"operation_count": len(operations)},
+        )
         if not operations:
             return _completed(
                 state["message"],
@@ -862,7 +1047,9 @@ def build_design_conversation(
 
         replayed = apply_operations(baseline, operations)
         if baseline_digest(replayed) != baseline_digest(candidate):
+            _trace(state, "replay_completed", result="failed", failure_code="replay_mismatch")
             return {"result": _replay_mismatch()}
+        _trace(state, "replay_completed", result="completed")
 
         batch = ProposedOperationBatch(
             id=uuid.uuid4().hex,
@@ -881,6 +1068,11 @@ def build_design_conversation(
             known_cost=known_cost(candidate),
             preview=_preview(candidate),
             message="Here is the updated layout.",
+        )
+        _trace(
+            state,
+            "preview_completed",
+            result=result.preview.status if result.preview is not None else "not_applicable",
         )
         return _complete_validated_candidate(state, result, candidate)
 
@@ -931,15 +1123,34 @@ def build_design_conversation(
         )
         try:
             handoff_runner = NewDesignHandoff(_architect(), _asset_curator(), _catalog())
+            _trace_specialist_start(state, "architect", run_id=run_id, attempt=1)
             plan = handoff_runner.make_plan(request)
         except ModelConfigError as exc:
+            _trace_specialist_completed(
+                state, "architect", run_id=run_id, attempt=1, failure_code="model_unavailable"
+            )
             return _model_config_failed(exc)
         except SpecialistLimitError:
+            _trace_specialist_completed(
+                state, "architect", run_id=run_id, attempt=1, failure_code="model_or_tool_limit"
+            )
             return _specialist_run_failed("model_or_tool_limit")
         except SpecialistError:
+            _trace_specialist_completed(
+                state, "architect", run_id=run_id, attempt=1, failure_code="specialist_failed"
+            )
             return _specialist_run_failed("specialist_failed")
         except ValueError:
+            _trace_specialist_completed(
+                state,
+                "architect",
+                run_id=run_id,
+                attempt=1,
+                failure_code="specialist_handoff_failed",
+            )
             return _specialist_run_failed("specialist_handoff_failed")
+        _trace_specialist_completed(state, "architect", run_id=run_id, attempt=1)
+        _trace_artifact(state, plan)
 
         conflict = find_hard_constraint_conflict(plan)
         if conflict is not None:
@@ -1021,23 +1232,95 @@ def build_design_conversation(
                         development_chat_mode=state.get("development_chat_mode", False),
                     )
                 repaired_owners.add(directive.owner)
+                _trace(
+                    state,
+                    "repair_routed",
+                    run_id=request.run_id,
+                    specialist=directive.owner,
+                    attempt=directive.provenance.attempt,
+                    artifact_ids=[directive.artifact_id],
+                    details={"owner": directive.owner},
+                )
+                _trace(
+                    state,
+                    "artifact_invalidated",
+                    run_id=request.run_id,
+                    artifact_ids=[directive.artifact_id],
+                    details={"artifact_types": ",".join(directive.invalidated_artifact_types)},
+                )
 
             try:
                 if directive is None or directive.owner == "architect":
                     if directive is not None:
+                        _trace_specialist_start(
+                            state,
+                            "architect",
+                            run_id=request.run_id,
+                            attempt=directive.provenance.attempt + 1,
+                        )
                         plan = handoff_runner.make_plan(
                             request.model_copy(update={"repair": directive})
                         )
+                        _trace_specialist_completed(
+                            state,
+                            "architect",
+                            run_id=request.run_id,
+                            attempt=directive.provenance.attempt + 1,
+                        )
+                        _trace_artifact(state, plan)
+                    _trace_specialist_start(
+                        state, "asset_curator", run_id=request.run_id, attempt=directive_attempt + 1
+                    )
+                    _trace(state, "catalog_started", run_id=request.run_id)
                     handoff = handoff_runner.run_from_plan(request, plan)
+                    _trace(state, "catalog_completed", run_id=request.run_id, result="completed")
+                    _trace_specialist_completed(
+                        state, "asset_curator", run_id=request.run_id, attempt=directive_attempt + 1
+                    )
                 elif directive.owner == "asset_curator":
+                    _trace_specialist_start(
+                        state,
+                        "asset_curator",
+                        run_id=request.run_id,
+                        attempt=directive.provenance.attempt,
+                    )
+                    _trace(state, "catalog_started", run_id=request.run_id)
                     handoff = handoff_runner.run_from_plan(request, plan, repair=directive)
+                    _trace(state, "catalog_completed", run_id=request.run_id, result="completed")
+                    _trace_specialist_completed(
+                        state,
+                        "asset_curator",
+                        run_id=request.run_id,
+                        attempt=directive.provenance.attempt,
+                    )
                 else:
                     if packet is None or selection is None:
                         return _specialist_run_failed("specialist_handoff_failed")
+                    _trace(state, "hydration_started", run_id=request.run_id)
                     handoff = handoff_runner.hydrate_selection(
                         plan=plan, packet=packet, selection=selection
                     )
+                    _trace(state, "hydration_completed", run_id=request.run_id, result="completed")
                 plan, packet, selection = handoff.plan, handoff.packet, handoff.selection
+                if directive is not None and directive.owner == "asset_curator":
+                    _trace(
+                        state,
+                        "artifact_retained",
+                        run_id=request.run_id,
+                        artifact_ids=[plan.artifact_id],
+                    )
+                elif directive is not None and directive.owner == "spatial_planner":
+                    _trace(
+                        state,
+                        "artifact_retained",
+                        run_id=request.run_id,
+                        artifact_ids=[plan.artifact_id, packet.artifact_id, selection.artifact_id],
+                    )
+                if directive is None or directive.owner != "spatial_planner":
+                    _trace_artifact(state, packet)
+                    _trace_artifact(state, selection)
+                _trace(state, "hydration_started", run_id=request.run_id)
+                _trace(state, "hydration_completed", run_id=request.run_id, result="completed")
                 layout_request = NewLayoutRequest(
                     run_id=request.run_id,
                     plan=plan,
@@ -1051,12 +1334,27 @@ def build_design_conversation(
                         else None
                     ),
                 )
+                _trace_specialist_start(
+                    state, "spatial_planner", run_id=request.run_id, attempt=directive_attempt + 1
+                )
                 layout = _spatial_planner().place_products(layout_request)
                 validate_new_layout_handoff(layout_request, layout)
+                _trace_specialist_completed(
+                    state, "spatial_planner", run_id=request.run_id, attempt=directive_attempt + 1
+                )
+                _trace_artifact(state, layout)
                 proposal = new_design_proposal_from_layout(plan, selection, layout)
             except ModelConfigError as exc:
                 return _model_config_failed(exc)
             except CatalogTransportError:
+                _trace(
+                    state,
+                    "catalog_completed",
+                    run_id=request.run_id,
+                    result="failed",
+                    failure_code="catalog_unavailable",
+                    retryable=True,
+                )
                 return {
                     "result": RunFailed(
                         code="catalog_unavailable",
@@ -1244,7 +1542,14 @@ def build_design_conversation(
             )
 
         product_ids = [selection.product_id for selection in proposal.selections]
+        _trace(state, "hydration_started", details={"product_count": len(product_ids)})
         hydration = hydrate_selected(_catalog(), product_ids)
+        _trace(
+            state,
+            "hydration_completed",
+            result="failed" if hydration.issues else "completed",
+            details={"issue_count": len(hydration.issues)},
+        )
         if hydration.issues:
             # Invented / ineligible identities are repairable proposal issues.
             return Repairable(issues=hydration.issues, build_repair=make_repair)
@@ -1257,10 +1562,23 @@ def build_design_conversation(
         if fulfillment_issues:
             return Repairable(issues=fulfillment_issues, build_repair=make_repair)
         report = validate_new_design(baseline, candidate, proposal, room, max_budget)
+        _trace(
+            state,
+            "validation_completed",
+            result=report.status,
+            details={"issue_count": len(report.issues)},
+        )
         if report.status == "fail":
             return Repairable(issues=report.issues, build_repair=make_repair)
 
+        _trace(state, "diff_started")
         operations = diff_new_design_operations(baseline, candidate)
+        _trace(
+            state,
+            "diff_completed",
+            result="completed",
+            details={"operation_count": len(operations)},
+        )
         if not operations:  # defensive: a validated, non-empty selection always adds
             return _completed(
                 state["message"],
@@ -1277,7 +1595,9 @@ def build_design_conversation(
 
         replayed = apply_operations(baseline, operations, snapshots=hydration.snapshots)
         if baseline_digest(replayed) != baseline_digest(candidate):
+            _trace(state, "replay_completed", result="failed", failure_code="replay_mismatch")
             return {"result": _replay_mismatch()}
+        _trace(state, "replay_completed", result="completed")
 
         batch = ProposedOperationBatch(
             id=uuid.uuid4().hex,
@@ -1292,6 +1612,7 @@ def build_design_conversation(
             and layout is not None
         ):
             try:
+                _trace(state, "review_started", run_id=design_plan.provenance.run_id)
                 request = review_request(
                     run_id=design_plan.provenance.run_id,
                     plan=design_plan,
@@ -1301,11 +1622,42 @@ def build_design_conversation(
                 )
                 review = _design_reviewer().review(request)
                 validate_review_decision(request, review)
+                _trace_artifact(state, review)
+                _trace(
+                    state,
+                    "review_completed",
+                    run_id=design_plan.provenance.run_id,
+                    result=review.outcome,
+                )
             except ModelConfigError as exc:
+                _trace(
+                    state,
+                    "review_completed",
+                    run_id=design_plan.provenance.run_id,
+                    result="failed",
+                    failure_code="model_unavailable",
+                    retryable=True,
+                )
                 return _model_config_failed(exc)
             except SpecialistLimitError:
+                _trace(
+                    state,
+                    "review_completed",
+                    run_id=design_plan.provenance.run_id,
+                    result="failed",
+                    failure_code="model_or_tool_limit",
+                    retryable=False,
+                )
                 return _specialist_run_failed("model_or_tool_limit")
             except Exception:
+                _trace(
+                    state,
+                    "review_completed",
+                    run_id=design_plan.provenance.run_id,
+                    result="failed",
+                    failure_code="design_reviewer_failed",
+                    retryable=False,
+                )
                 return _specialist_run_failed("design_reviewer_failed")
             if review.outcome == "repair_required":
                 return Repairable(
@@ -1329,6 +1681,11 @@ def build_design_conversation(
             known_cost=known_cost(candidate),
             preview=_preview(candidate),
             message="Here is a new design for your room.",
+        )
+        _trace(
+            state,
+            "preview_completed",
+            result=result.preview.status if result.preview is not None else "not_applicable",
         )
         return _complete_validated_candidate(state, result, candidate)
 
@@ -1402,6 +1759,20 @@ def build_design_conversation(
 
         canonical_result, serialized_result = canonical_terminal_result(result)
         completed["result"] = canonical_result
+        _trace(
+            state,
+            "terminal_result",
+            result=canonical_result["result"],
+            failure_code=canonical_result.get("code"),
+            retryable=(
+                True
+                if canonical_result.get("result") == "run_failed"
+                and canonical_result.get("code") in {"catalog_unavailable", "model_unavailable"}
+                else False
+                if canonical_result.get("result") == "run_failed"
+                else None
+            ),
+        )
 
         if not state.get("development_chat_mode", False):
             return completed

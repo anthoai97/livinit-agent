@@ -26,6 +26,12 @@ from pydantic import BaseModel, Field
 
 from livinit_agent.catalog import ProductCatalog
 from livinit_agent.contracts.studio import Vec3
+from livinit_agent.runtime_limits import (
+    RuntimeLimitExceeded,
+    RuntimeLimits,
+    ToolTimeoutMiddleware,
+    call_with_timeout,
+)
 from livinit_agent.runtime_skills import (
     RuntimeSkillRegistry,
     RuntimeSkillTrace,
@@ -388,6 +394,7 @@ class LangChainDesigner:
             SkillAdvertisementMiddleware(loader),
             ModelCallLimitMiddleware(run_limit=MODEL_RUN_LIMIT, exit_behavior="error"),
             ToolCallLimitMiddleware(run_limit=TOOL_RUN_LIMIT, exit_behavior="error"),
+            ToolTimeoutMiddleware(),
         ]
         agent = create_agent(
             model=self._model,
@@ -399,7 +406,13 @@ class LangChainDesigner:
             middleware=middleware,
         )
         try:
-            result = agent.invoke({"messages": [HumanMessage(content=prompt_text)]})
+            result = call_with_timeout(
+                lambda: agent.invoke({"messages": [HumanMessage(content=prompt_text)]}),
+                stage="model",
+                timeout_seconds=RuntimeLimits.from_environment().model_timeout_seconds,
+            )
+        except RuntimeLimitExceeded as exc:
+            raise DesignerLimitError(str(exc)) from exc
         except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
             raise DesignerLimitError(str(exc)) from exc
         except Exception as exc:  # provider, invocation, or structured-output failure

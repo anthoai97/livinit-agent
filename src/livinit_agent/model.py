@@ -28,6 +28,13 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel
 
+from livinit_agent.runtime_limits import (
+    RuntimeLimitConfigurationError,
+    RuntimeLimitExceeded,
+    RuntimeLimits,
+    call_with_timeout,
+)
+
 OutputT = TypeVar("OutputT", bound=BaseModel)
 
 DEFAULT_PROFILE = "gemini"
@@ -76,7 +83,13 @@ class LangChainModel:
     def parse(self, messages: Sequence[BaseMessage], schema: type[OutputT]) -> OutputT:
         try:
             structured = self._model.with_structured_output(schema)
-            return cast(OutputT, structured.invoke(list(messages)))
+            return call_with_timeout(
+                lambda: cast(OutputT, structured.invoke(list(messages))),
+                stage="model",
+                timeout_seconds=RuntimeLimits.from_environment().model_timeout_seconds,
+            )
+        except RuntimeLimitExceeded:
+            raise
         except Exception as exc:  # provider, invocation, or structured-output failure
             raise ModelError(str(exc)) from exc
 
@@ -165,6 +178,7 @@ def _initialization_kwargs(profile: ModelProfile) -> dict[str, Any]:
         kwargs["api_key"] = api_key
     if profile.use_responses_api:
         kwargs["use_responses_api"] = True
+    kwargs["timeout"] = RuntimeLimits.from_environment().model_timeout_seconds
     return kwargs
 
 
@@ -177,7 +191,10 @@ def build_chat_model() -> BaseChatModel:
     :class:`ModelConfigError`.
     """
     profile = load_profile()
-    kwargs = _initialization_kwargs(profile)
+    try:
+        kwargs = _initialization_kwargs(profile)
+    except RuntimeLimitConfigurationError as exc:
+        raise ModelConfigError(str(exc)) from exc
     from langchain.chat_models import init_chat_model
 
     try:

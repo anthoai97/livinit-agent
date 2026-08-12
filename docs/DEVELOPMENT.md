@@ -43,6 +43,21 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 `LANGSMITH_TRACING=false` keeps trace data from leaving the local server. Never commit `.env` or credentials.
 
+## Runtime limits and trace stream
+
+One Design Conversation turn defaults to a 20-second Tool limit, 45-second model
+limit, and 180-second total turn budget. Local operators may set positive numeric
+overrides with `LIVINIT_TOOL_TIMEOUT_SECONDS`, `LIVINIT_MODEL_TIMEOUT_SECONDS`, and
+`LIVINIT_TURN_TIMEOUT_SECONDS`.
+
+The graph emits compact `livinit-trace.v1` events through LangGraph's `custom`
+stream mode. They identify the turn/run, specialist attempt, artifact lineage, Skill
+digests, elapsed time, routing, and safe terminal failure code—without prompts,
+provider payloads, credentials, connection strings, or raw catalog rows. Inspect
+them with a stream request that includes `"custom"` (for example,
+`stream_mode=["updates", "custom"]`). `LIVINIT_TRACE_FULL_PAYLOADS=true` is an
+explicit local-only diagnostic opt-in; keep it unset in normal development.
+
 ## Model provider profiles
 
 The tracked `config/llm-providers.toml` is the single source of truth for the classifier and Designer model. It defines the `openai`, `gemini`, `anthropic`, and `cliproxyapi` profiles, their provider-qualified model identifiers, and the default profile (`gemini`).
@@ -152,6 +167,16 @@ Before calling the first slice complete, verify:
 7. A Designer invocation cannot exceed three model requests or six Product tool calls.
 8. Agent Server restores user-visible messages and the last baseline revision/digest after a process restart using the same `.langgraph_api` data.
 9. Direct graph tests use `InMemorySaver` and make no restart-durability claim.
+
+## Manual Agent Chat scenario
+
+With the Agent Server running and `LIVINIT_DEV_CHAT_COMPAT=true`, open the generic
+Agent Chat UI and submit: “Design a living room with a sofa, small coffee table, and
+rug.” Inspect `state.values.result` in the thread state: it must be a
+`validated_candidate` whose Design has all three Product categories and whose exact
+operation batch replays to that Design. The assistant message is the same canonical
+JSON for local inspection only. Submit “Move the sofa 30 cm to the left” next and
+confirm the `asset_transform` targets only the sofa Product Instance.
 
 Studio is a debugging surface. Executable tests remain authoritative.
 

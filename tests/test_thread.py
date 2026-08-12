@@ -53,6 +53,7 @@ def test_thread_state_channels_are_minimal() -> None:
         "baseline_revision",
         "max_budget_usd",
         "decision_response",
+        "turn_id",
         "messages",
         "last_baseline_revision",
         "last_baseline_digest",
