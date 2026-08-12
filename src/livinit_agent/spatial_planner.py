@@ -13,13 +13,14 @@ from typing import Any, Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool, tool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from livinit_agent.contracts.design import (
     ArtifactProvenance,
     DesignPlan,
     LayoutProposal,
     ProductSelection,
+    RepairDirective,
 )
 from livinit_agent.contracts.studio import AssetSnapshot, StudioDesignDocument, Vec3
 from livinit_agent.designer import (
@@ -99,6 +100,17 @@ class NewLayoutRequest(BaseModel):
     products: list[SelectedProductFact] = Field(default_factory=list)
     room: CompactRoomModel
     max_budget_usd: Decimal | None = Field(default=None, ge=0)
+    repair: RepairDirective | None = None
+
+    @model_validator(mode="after")
+    def has_a_spatial_repair_for_this_run(self) -> NewLayoutRequest:
+        if self.repair is not None:
+            self.repair.validate_for_boundary(
+                run_id=self.run_id,
+                owner="spatial_planner",
+                invalidated_artifact_type="layout_proposal",
+            )
+        return self
 
 
 class MoveLayoutRequest(BaseModel):
@@ -108,6 +120,17 @@ class MoveLayoutRequest(BaseModel):
     message: str = Field(min_length=1)
     room: CompactRoomModel
     instances: list[ExistingProductInstanceFact] = Field(min_length=1)
+    repair: RepairDirective | None = None
+
+    @model_validator(mode="after")
+    def has_a_spatial_repair_for_this_run(self) -> MoveLayoutRequest:
+        if self.repair is not None:
+            self.repair.validate_for_boundary(
+                run_id=self.run_id,
+                owner="spatial_planner",
+                invalidated_artifact_type="layout_proposal",
+            )
+        return self
 
 
 class LayoutPlacementDraft(BaseModel):
@@ -189,7 +212,11 @@ class LangChainSpatialPlanner:
                 "ids, select Products, or create operations."
             ),
             response_format=LayoutProposalDraft,
-            prompt=f"New layout request:\n{request.model_dump_json()}",
+            prompt=(
+                f"New layout request:\n{request.model_dump_json()}\n"
+                "Repair Directive: "
+                f"{request.repair.model_dump_json() if request.repair else 'none'}"
+            ),
             tools=_spatial_tools(request.room, request.products),
         )
         self.latest_skill_trace = trace
@@ -206,7 +233,11 @@ class LangChainSpatialPlanner:
                 "mint identities, or create operations."
             ),
             response_format=LayoutProposalDraft,
-            prompt=f"Move request:\n{request.model_dump_json()}",
+            prompt=(
+                f"Move request:\n{request.model_dump_json()}\n"
+                "Repair Directive: "
+                f"{request.repair.model_dump_json() if request.repair else 'none'}"
+            ),
             tools=_spatial_tools(request.room, request.instances),
         )
         self.latest_skill_trace = trace

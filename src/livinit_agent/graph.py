@@ -37,6 +37,7 @@ from livinit_agent.classify import classify_request
 from livinit_agent.context import room_summary
 from livinit_agent.contracts.design import (
     ArtifactProvenance,
+    CurationPacket,
     DesignPlan,
     LayoutProposal,
     ProductSelection,
@@ -47,6 +48,7 @@ from livinit_agent.contracts.io import (
     CallerInput,
     CandidateFailed,
     CandidateSummary,
+    DecisionRequired,
     InvalidInput,
     NoChange,
     PreviewResult,
@@ -94,6 +96,13 @@ from livinit_agent.domain.preview import top_down_preview
 from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
 from livinit_agent.domain.validation import known_cost, validate_move, validate_new_design
 from livinit_agent.model import ModelConfigError, ModelError, StructuredModel, build_model
+from livinit_agent.repair_routing import (
+    RepairRoute,
+    apply_decision_choice,
+    find_hard_constraint_conflict,
+    route_review_decision,
+    route_validation_issues,
+)
 from livinit_agent.spatial_planner import (
     ExistingProductInstanceFact,
     LangChainSpatialPlanner,
@@ -108,6 +117,7 @@ from livinit_agent.spatial_planner import (
     validate_new_layout_handoff,
 )
 from livinit_agent.specialists import (
+    HandoffError,
     LangChainArchitect,
     LangChainAssetCurator,
     NewDesignHandoff,
@@ -152,6 +162,7 @@ class Repairable:
 
     issues: list[ValidationIssue]
     build_repair: Callable[[list[str]], Any]
+    review: ReviewDecision | None = None
 
 
 def _model_config_failed(exc: ModelConfigError) -> dict[str, Any]:
@@ -188,7 +199,9 @@ def _specialist_run_failed(code: str) -> dict[str, Any]:
     return {"result": RunFailed(code=code, message=messages[code]).model_dump(mode="json")}
 
 
-_CompletedResult = Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed
+_CompletedResult = (
+    Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed | DecisionRequired
+)
 
 
 def _review_not_applicable() -> ReviewDecision:
@@ -973,59 +986,222 @@ def build_design_conversation(
         max_budget: Decimal | None,
     ) -> dict[str, Any]:
         run_id = uuid.uuid4().hex
+        request = NewDesignHandoffRequest(
+            run_id=run_id,
+            message=state["message"],
+            room_summary=room_summary(baseline),
+            max_budget_usd=max_budget,
+        )
         try:
-            handoff = NewDesignHandoff(_architect(), _asset_curator(), _catalog()).run(
-                NewDesignHandoffRequest(
-                    run_id=run_id,
-                    message=state["message"],
-                    room_summary=room_summary(baseline),
-                    max_budget_usd=max_budget,
-                )
-            )
-            layout_request = NewLayoutRequest(
-                run_id=run_id,
-                plan=handoff.plan,
-                selection=handoff.selection,
-                products=selected_product_facts(handoff.selection, handoff.hydrated_snapshots),
-                room=compact_room(room, baseline),
-                max_budget_usd=max_budget,
-            )
-            layout = _spatial_planner().place_products(layout_request)
-            validate_new_layout_handoff(layout_request, layout)
-            proposal = new_design_proposal_from_layout(handoff.plan, handoff.selection, layout)
+            handoff_runner = NewDesignHandoff(_architect(), _asset_curator(), _catalog())
+            plan = handoff_runner.make_plan(request)
         except ModelConfigError as exc:
             return _model_config_failed(exc)
-        except CatalogTransportError:
-            return {
-                "result": RunFailed(
-                    code="catalog_unavailable",
-                    message="The product catalog could not be reached.",
-                ).model_dump(mode="json")
-            }
         except SpecialistLimitError:
             return _specialist_run_failed("model_or_tool_limit")
         except SpecialistError:
             return _specialist_run_failed("specialist_failed")
         except ValueError:
             return _specialist_run_failed("specialist_handoff_failed")
-        evaluated = _evaluate_new_design(
+
+        conflict = find_hard_constraint_conflict(plan)
+        if conflict is not None:
+            response = state.get("decision_response")
+            if response is None:
+                return _completed(
+                    state["message"],
+                    DecisionRequired(
+                        root_action="new_design",
+                        base_revision=state["baseline_revision"],
+                        safe_design=baseline,
+                        conflicts=[conflict],
+                        message="Choose which conflicting Hard Constraint should take priority.",
+                    ),
+                    development_chat_mode=state.get("development_chat_mode", False),
+                )
+            if response.get("conflict_id") != conflict.conflict_id:
+                return _completed(
+                    state["message"],
+                    Unsupported(
+                        message=(
+                            "The Decision Response does not match this Hard Constraint "
+                            "conflict."
+                        )
+                    ),
+                    development_chat_mode=state.get("development_chat_mode", False),
+                )
+            try:
+                plan = apply_decision_choice(plan, conflict, response.get("choice_id", ""))
+            except ValueError:
+                return _completed(
+                    state["message"],
+                    Unsupported(message="The supplied Decision Response choice is not valid."),
+                    development_chat_mode=state.get("development_chat_mode", False),
+                )
+
+        return _run_specialist_new_design_repairs(
             state,
             baseline,
             room,
-            proposal,
             max_budget,
-            design_plan=handoff.plan,
-            product_selection=handoff.selection,
-            layout=layout,
+            request,
+            handoff_runner,
+            plan,
         )
-        if isinstance(evaluated, dict):
-            return evaluated
+
+    def _run_specialist_new_design_repairs(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+        max_budget: Decimal | None,
+        request: NewDesignHandoffRequest,
+        handoff_runner: NewDesignHandoff,
+        initial_plan: DesignPlan,
+    ) -> dict[str, Any]:
+        """Run no more than two owner-scoped repairs, retaining unaffected artifacts."""
+        plan = initial_plan
+        packet: CurationPacket | None = None
+        selection: ProductSelection | None = None
+        route: RepairRoute | None = None
+        repaired_owners: set[str] = set()
+        last_issues: list[ValidationIssue] = []
+        last_review: ReviewDecision | None = None
+
+        for directive_attempt in range(3):
+            directive = route.directive if route is not None else None
+            if directive is not None:
+                if directive.owner in repaired_owners or len(repaired_owners) >= 2:
+                    return _completed(
+                        state["message"],
+                        CandidateFailed(
+                            root_action="new_design",
+                            issues=last_issues,
+                            review=last_review,
+                            message=(
+                                "Targeted repairs were exhausted before the design became valid."
+                            ),
+                        ),
+                        development_chat_mode=state.get("development_chat_mode", False),
+                    )
+                repaired_owners.add(directive.owner)
+
+            try:
+                if directive is None or directive.owner == "architect":
+                    if directive is not None:
+                        plan = handoff_runner.make_plan(
+                            request.model_copy(update={"repair": directive})
+                        )
+                    handoff = handoff_runner.run_from_plan(request, plan)
+                elif directive.owner == "asset_curator":
+                    handoff = handoff_runner.run_from_plan(request, plan, repair=directive)
+                else:
+                    if packet is None or selection is None:
+                        return _specialist_run_failed("specialist_handoff_failed")
+                    handoff = handoff_runner.hydrate_selection(
+                        plan=plan, packet=packet, selection=selection
+                    )
+                plan, packet, selection = handoff.plan, handoff.packet, handoff.selection
+                layout_request = NewLayoutRequest(
+                    run_id=request.run_id,
+                    plan=plan,
+                    selection=selection,
+                    products=selected_product_facts(selection, handoff.hydrated_snapshots),
+                    room=compact_room(room, baseline),
+                    max_budget_usd=max_budget,
+                    repair=(
+                        directive
+                        if directive is not None and directive.owner == "spatial_planner"
+                        else None
+                    ),
+                )
+                layout = _spatial_planner().place_products(layout_request)
+                validate_new_layout_handoff(layout_request, layout)
+                proposal = new_design_proposal_from_layout(plan, selection, layout)
+            except ModelConfigError as exc:
+                return _model_config_failed(exc)
+            except CatalogTransportError:
+                return {
+                    "result": RunFailed(
+                        code="catalog_unavailable",
+                        message="The product catalog could not be reached.",
+                    ).model_dump(mode="json")
+                }
+            except HandoffError as exc:
+                if (
+                    not exc.issues
+                    or exc.plan is None
+                    or exc.packet is None
+                    or exc.selection is None
+                ):
+                    return _specialist_run_failed("specialist_handoff_failed")
+                plan, packet, selection = exc.plan, exc.packet, exc.selection
+                last_issues = exc.issues
+                route = route_validation_issues(
+                    run_id=request.run_id,
+                    issues=exc.issues,
+                    attempt=directive_attempt + 1,
+                )
+                if route is None:
+                    return _completed(
+                        state["message"],
+                        CandidateFailed(
+                            root_action="new_design",
+                            issues=last_issues,
+                            message=(
+                                "The selected Products could not be repaired from catalog "
+                                "evidence."
+                            ),
+                        ),
+                        development_chat_mode=state.get("development_chat_mode", False),
+                    )
+                continue
+            except SpecialistLimitError:
+                return _specialist_run_failed("model_or_tool_limit")
+            except SpecialistError:
+                return _specialist_run_failed("specialist_failed")
+            except ValueError:
+                return _specialist_run_failed("specialist_handoff_failed")
+            evaluated = _evaluate_new_design(
+                state,
+                baseline,
+                room,
+                proposal,
+                max_budget,
+                design_plan=plan,
+                product_selection=selection,
+                layout=layout,
+            )
+            if isinstance(evaluated, dict):
+                return evaluated
+            last_issues = evaluated.issues
+            last_review = evaluated.review
+            route = (
+                route_review_decision(
+                    run_id=request.run_id, review=evaluated.review, attempt=directive_attempt + 1
+                )
+                if evaluated.review is not None and evaluated.review.outcome == "repair_required"
+                else route_validation_issues(
+                    run_id=request.run_id, issues=evaluated.issues, attempt=directive_attempt + 1
+                )
+            )
+            if route is None:
+                return _completed(
+                    state["message"],
+                    CandidateFailed(
+                        root_action="new_design",
+                        issues=last_issues,
+                        review=last_review,
+                        message="The new design could not be repaired from the available evidence.",
+                    ),
+                    development_chat_mode=state.get("development_chat_mode", False),
+                )
         return _completed(
             state["message"],
             CandidateFailed(
                 root_action="new_design",
-                issues=evaluated.issues,
-                message="The new design did not pass deterministic Validation.",
+                issues=last_issues,
+                review=last_review,
+                message="Targeted repairs were exhausted before the design became valid.",
             ),
             development_chat_mode=state.get("development_chat_mode", False),
         )
@@ -1195,20 +1371,10 @@ def build_design_conversation(
             except Exception:
                 return _specialist_run_failed("design_reviewer_failed")
             if review.outcome == "repair_required":
-                # #20 adds targeted routing. Until then, a reviewer can supply a
-                # typed repair decision but cannot make an unvalidated Candidate pass.
-                return _completed(
-                    state["message"],
-                    CandidateFailed(
-                        root_action="new_design",
-                        issues=[],
-                        review=review,
-                        message=(
-                            "Design Review requested a targeted repair before this design can "
-                            "be used."
-                        ),
-                    ),
-                    development_chat_mode=state.get("development_chat_mode", False),
+                return Repairable(
+                    issues=[],
+                    review=review,
+                    build_repair=lambda _rendered: None,
                 )
         result = ValidatedCandidate(
             root_action="new_design",
@@ -1276,8 +1442,11 @@ def build_design_conversation(
         """
         result = state.get("result")
         if not isinstance(result, dict) or not isinstance(result.get("message"), str):
-            return {}
-        completed: dict[str, Any] = {}
+            return {"decision_response": None}
+        # A Decision Response belongs to exactly one invocation. LangGraph
+        # checkpointers retain State for a thread, so clear it at every terminal
+        # boundary rather than letting a later turn silently reuse an old choice.
+        completed: dict[str, Any] = {"decision_response": None}
         # A terminal error may happen after the caller baseline parsed but before a
         # Candidate exists. Preserve that safe, caller-owned document for the FE;
         # malformed input has no parsed document and therefore intentionally gets no

@@ -31,6 +31,7 @@ from livinit_agent.contracts.design import (
     DesignPlan,
     DesignRequirement,
     ProductSelection,
+    RepairDirective,
     RequestedProductRole,
 )
 from livinit_agent.contracts.studio import AssetSnapshot
@@ -50,6 +51,21 @@ MAX_CURATION_SEARCHES = 6
 class HandoffError(ValueError):
     """A specialist handoff is incomplete or violates its typed contract."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        issues: list[Any] | None = None,
+        plan: DesignPlan | None = None,
+        packet: CurationPacket | None = None,
+        selection: ProductSelection | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.issues = issues or []
+        self.plan = plan
+        self.packet = packet
+        self.selection = selection
+
 
 class SpecialistError(Exception):
     """A live specialist could not return a valid structured handoff."""
@@ -66,6 +82,17 @@ class NewDesignHandoffRequest(BaseModel):
     message: str = Field(min_length=1)
     room_summary: str = Field(min_length=1)
     max_budget_usd: Decimal | None = Field(default=None, ge=0)
+    repair: RepairDirective | None = None
+
+    @model_validator(mode="after")
+    def has_an_architect_repair_for_this_run(self) -> NewDesignHandoffRequest:
+        if self.repair is not None:
+            self.repair.validate_for_boundary(
+                run_id=self.run_id,
+                owner="architect",
+                invalidated_artifact_type="design_plan",
+            )
+        return self
 
 
 class CurationRequest(BaseModel):
@@ -74,6 +101,7 @@ class CurationRequest(BaseModel):
     run_id: str = Field(min_length=1)
     plan: DesignPlan
     max_budget_usd: Decimal | None = Field(default=None, ge=0)
+    repair: RepairDirective | None = None
 
     @model_validator(mode="after")
     def has_a_bounded_plan_from_this_run(self) -> CurationRequest:
@@ -85,6 +113,12 @@ class CurationRequest(BaseModel):
             )
         if self.run_id != self.plan.provenance.run_id:
             raise ValueError("A Curation Request run id must match the Design Plan.")
+        if self.repair is not None:
+            self.repair.validate_for_boundary(
+                run_id=self.run_id,
+                owner="asset_curator",
+                invalidated_artifact_type="curation_packet",
+            )
         return self
 
     @property
@@ -99,11 +133,13 @@ class CurationRequest(BaseModel):
         run_id: str,
         plan: DesignPlan,
         max_budget_usd: Decimal | None,
+        repair: RepairDirective | None = None,
     ) -> CurationRequest:
         return cls(
             run_id=run_id,
             plan=plan,
             max_budget_usd=max_budget_usd,
+            repair=repair,
         )
 
 
@@ -233,7 +269,9 @@ class LangChainArchitect:
             prompt=(
                 f"Room: {request.room_summary}\n\nBrief: {request.message}\n"
                 "Maximum budget: "
-                f"{request.max_budget_usd if request.max_budget_usd is not None else 'none'}"
+                f"{request.max_budget_usd if request.max_budget_usd is not None else 'none'}\n"
+                "Repair Directive: "
+                f"{request.repair.model_dump_json() if request.repair else 'none'}"
             ),
         )
         self.latest_skill_trace = trace
@@ -317,7 +355,9 @@ class LangChainAssetCurator:
             response_format=CurationPacketDraft,
             prompt=(
                 "Curation Request:\n"
-                f"{request.model_dump_json()}"
+                f"{request.model_dump_json()}\n"
+                "Repair Directive: "
+                f"{request.repair.model_dump_json() if request.repair else 'none'}"
             ),
             tools=catalog_tools.tools(),
         )
@@ -473,12 +513,37 @@ class NewDesignHandoff:
         self._catalog = catalog
 
     def run(self, request: NewDesignHandoffRequest) -> NewDesignHandoffResult:
+        plan = self.make_plan(request)
+        return self.run_from_plan(request, plan)
+
+    def make_plan(self, request: NewDesignHandoffRequest) -> DesignPlan:
+        """Invoke the Architect only, so an Orchestrator can check conflicts first."""
+        # ``model_copy(update=...)`` intentionally skips Pydantic validation, so
+        # repeat this boundary check before any Architect sees a repair directive.
+        if request.repair is not None:
+            request.repair.validate_for_boundary(
+                run_id=request.run_id,
+                owner="architect",
+                invalidated_artifact_type="design_plan",
+            )
         plan = self._architect.make_plan(request)
+        self._validate_plan_lineage(request, plan)
+        return plan
+
+    def run_from_plan(
+        self,
+        request: NewDesignHandoffRequest,
+        plan: DesignPlan,
+        *,
+        repair: RepairDirective | None = None,
+    ) -> NewDesignHandoffResult:
+        """Rebuild curation and selection while retaining an Architect Design Plan."""
         self._validate_plan_lineage(request, plan)
         curation_request = CurationRequest.from_plan(
             run_id=request.run_id,
             plan=plan,
             max_budget_usd=request.max_budget_usd,
+            repair=repair,
         )
         packet = self._with_one_technical_retry(lambda: self._curator.curate(curation_request))
         self._validate_packet_lineage(plan, packet)
@@ -496,7 +561,45 @@ class NewDesignHandoff:
         )
         if hydration.issues:
             details = "; ".join(issue.explanation for issue in hydration.issues)
-            raise HandoffError(f"Selected Products could not be hydrated: {details}")
+            raise HandoffError(
+                f"Selected Products could not be hydrated: {details}",
+                issues=hydration.issues,
+                plan=plan,
+                packet=packet,
+                selection=selection,
+            )
+        return NewDesignHandoffResult(
+            plan=plan,
+            packet=packet,
+            selection=selection,
+            hydrated_snapshots=hydration.snapshots,
+        )
+
+    def hydrate_selection(
+        self,
+        *,
+        plan: DesignPlan,
+        packet: CurationPacket,
+        selection: ProductSelection,
+    ) -> NewDesignHandoffResult:
+        """Retain Plan and Product Selection, refreshing canonical Product facts only."""
+        self._validate_packet_lineage(plan, packet)
+        self._validate_selection_lineage(plan, packet, selection)
+        self._validate_selection(plan, packet, selection)
+        hydration = self._with_one_technical_retry(
+            lambda: hydrate_selected(
+                self._catalog, (choice.product_id for choice in selection.selections)
+            )
+        )
+        if hydration.issues:
+            details = "; ".join(issue.explanation for issue in hydration.issues)
+            raise HandoffError(
+                f"Selected Products could not be hydrated: {details}",
+                issues=hydration.issues,
+                plan=plan,
+                packet=packet,
+                selection=selection,
+            )
         return NewDesignHandoffResult(
             plan=plan,
             packet=packet,

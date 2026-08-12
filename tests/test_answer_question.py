@@ -43,7 +43,7 @@ def test_design_question_returns_an_answer_with_evidence_and_no_batch() -> None:
     assert "batch" not in result
 
 
-def test_decision_response_is_retained_at_the_graph_input_boundary() -> None:
+def test_decision_response_is_cleared_at_the_terminal_boundary() -> None:
     designer = ScriptedDesigner(answer=DesignAnswer(answer="ok", evidence=[]))
 
     state = _run(
@@ -59,10 +59,9 @@ def test_decision_response_is_retained_at_the_graph_input_boundary() -> None:
         designer=designer,
     )
 
-    assert state["decision_response"] == {
-        "conflict_id": "conflict-budget-size",
-        "choice_id": "keep-seating",
-    }
+    # The response is available during this invocation, then cleared so a
+    # checkpointed later turn cannot silently reuse it as a current choice.
+    assert state["decision_response"] is None
 
 
 def test_designer_receives_a_bounded_projection_of_baseline_product_instances() -> None:

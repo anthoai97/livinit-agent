@@ -323,3 +323,20 @@ class RepairDirective(DesignArtifact):
         if self.provenance.producer != "orchestrator":
             raise ValueError("Only the Orchestrator may produce a Repair Directive.")
         return self
+
+    def validate_for_boundary(
+        self,
+        *,
+        run_id: str,
+        owner: RepairOwner,
+        invalidated_artifact_type: ArtifactType,
+    ) -> None:
+        """Ensure an invocation-local directive reaches only its responsible owner."""
+        if self.provenance.run_id != run_id:
+            raise ValueError("A Repair Directive must belong to the current handoff run.")
+        if self.owner != owner:
+            raise ValueError("A Repair Directive must be supplied only to its responsible owner.")
+        if invalidated_artifact_type not in self.invalidated_artifact_types:
+            raise ValueError(
+                "A Repair Directive must invalidate the artifact rebuilt at this boundary."
+            )
