@@ -11,8 +11,9 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from livinit_agent.contracts.design import DesignPlan, ProductSelection, ReviewDecision
 from livinit_agent.contracts.operations import StudioOperation
 from livinit_agent.contracts.studio import StudioDesignDocument
 
@@ -33,12 +34,25 @@ class CallerInput(BaseModel):
     baseline: StudioDesignDocument
     baseline_revision: int = Field(ge=0)
     max_budget_usd: Decimal | None = Field(default=None, ge=0)
+    decision_response: DecisionResponse | None = None
 
 
 class ResultModel(BaseModel):
     """Base for Module outputs: strict, because we own their shape."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class TerminalResultModel(ResultModel):
+    """The versioned, caller-facing envelope around one terminal outcome."""
+
+    schema_version: Literal["design-run-result.v1"] = "design-run-result.v1"
+
+
+class FallbackResultModel(TerminalResultModel):
+    """A terminal branch that can safely return the parsed Baseline Design."""
+
+    safe_design: StudioDesignDocument | None = None
 
 
 # --- Supporting result sub-models -------------------------------------------------
@@ -81,55 +95,125 @@ class PreviewResult(ResultModel):
     failure: str | None = None
 
 
+class DecisionResponse(ResultModel):
+    """The caller's explicit answer to a prior Decision Required outcome."""
+
+    conflict_id: str = Field(min_length=1)
+    choice_id: str = Field(min_length=1)
+
+
+class DecisionChoice(ResultModel):
+    """One explicit trade-off the caller may select for a hard-constraint conflict."""
+
+    choice_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    trade_off: str = Field(min_length=1)
+
+
+class DecisionConflict(ResultModel):
+    """One stable conflict and the trade-offs that can resolve it."""
+
+    conflict_id: str = Field(min_length=1)
+    requirement_ids: list[str] = Field(min_length=2)
+    message: str = Field(min_length=1)
+    choices: list[DecisionChoice] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def choice_ids_are_unique(self) -> DecisionConflict:
+        choice_ids = [choice.choice_id for choice in self.choices]
+        if len(choice_ids) != len(set(choice_ids)):
+            raise ValueError("Decision Required choice ids must be unique per conflict.")
+        return self
+
+    @model_validator(mode="after")
+    def requirement_ids_are_distinct(self) -> DecisionConflict:
+        if len(self.requirement_ids) != len(set(self.requirement_ids)):
+            raise ValueError("Decision Required conflicts need distinct requirement ids.")
+        return self
+
+
 # --- Terminal results -------------------------------------------------------------
 
 
-class ValidatedCandidate(ResultModel):
+class ValidatedCandidate(TerminalResultModel):
     result: Literal["validated_candidate"] = "validated_candidate"
     root_action: RootAction
     base_revision: int
+    design: StudioDesignDocument
     batch: ProposedOperationBatch
+    replay_verified: Literal[True]
+    design_plan: DesignPlan | None = None
+    product_selection: ProductSelection | None = None
     report: ValidationReport
+    review: ReviewDecision
     summary: CandidateSummary
     known_cost: KnownCost | None = None
     preview: PreviewResult | None = None
     message: str
 
+    @model_validator(mode="after")
+    def contains_only_replay_verified_factual_success(self) -> ValidatedCandidate:
+        if self.report.status != "pass":
+            raise ValueError("A Validated Candidate requires a passing Validation Report.")
+        if not self.batch.operations:
+            raise ValueError("A Validated Candidate requires a non-empty operation batch.")
+        if self.batch.base_revision != self.base_revision:
+            raise ValueError("The operation batch must target the result base revision.")
+        return self
 
-class Answer(ResultModel):
+
+class Answer(FallbackResultModel):
     result: Literal["answer"] = "answer"
     message: str
     evidence: list[str] = Field(default_factory=list)
 
 
-class NoChange(ResultModel):
+class NoChange(FallbackResultModel):
     result: Literal["no_change"] = "no_change"
     root_action: RootAction
     message: str
 
 
-class Unsupported(ResultModel):
+class Unsupported(FallbackResultModel):
     result: Literal["unsupported"] = "unsupported"
     message: str
 
 
-class InvalidInput(ResultModel):
+class InvalidInput(FallbackResultModel):
     result: Literal["invalid_input"] = "invalid_input"
     code: str
     message: str
 
 
-class CandidateFailed(ResultModel):
+class CandidateFailed(FallbackResultModel):
     result: Literal["candidate_failed"] = "candidate_failed"
     root_action: RootAction
     issues: list[ValidationIssue] = Field(default_factory=list)
     message: str
 
 
-class RunFailed(ResultModel):
+class RunFailed(FallbackResultModel):
     result: Literal["run_failed"] = "run_failed"
     code: str
     message: str
+
+
+class DecisionRequired(TerminalResultModel):
+    """A caller choice is needed; no Candidate or operation batch is proposed."""
+
+    result: Literal["decision_required"] = "decision_required"
+    root_action: RootAction
+    base_revision: int
+    safe_design: StudioDesignDocument
+    conflicts: list[DecisionConflict] = Field(min_length=1)
+    message: str
+
+    @model_validator(mode="after")
+    def conflict_ids_are_unique(self) -> DecisionRequired:
+        conflict_ids = [conflict.conflict_id for conflict in self.conflicts]
+        if len(conflict_ids) != len(set(conflict_ids)):
+            raise ValueError("Decision Required conflict ids must be unique.")
+        return self
 
 
 TerminalResult = Annotated[
@@ -139,7 +223,8 @@ TerminalResult = Annotated[
     | Unsupported
     | InvalidInput
     | CandidateFailed
-    | RunFailed,
+    | RunFailed
+    | DecisionRequired,
     Field(discriminator="result"),
 ]
 """Discriminated union over the ``result`` field of the seven terminal results."""

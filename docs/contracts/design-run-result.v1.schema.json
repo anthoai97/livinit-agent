@@ -1,0 +1,3069 @@
+{
+  "$defs": {
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "answer",
+          "default": "answer",
+          "title": "Result",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
+    "ArtifactProvenance": {
+      "additionalProperties": false,
+      "description": "How an invocation-local Design Artifact was produced.",
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "consumed_artifact_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Consumed Artifact Ids",
+          "type": "array"
+        },
+        "loaded_skills": {
+          "items": {
+            "$ref": "#/$defs/LoadedSkill"
+          },
+          "title": "Loaded Skills",
+          "type": "array"
+        },
+        "producer": {
+          "enum": [
+            "architect",
+            "asset_curator",
+            "spatial_planner",
+            "design_reviewer",
+            "orchestrator"
+          ],
+          "title": "Producer",
+          "type": "string"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn Id"
+        }
+      },
+      "required": [
+        "run_id",
+        "producer",
+        "attempt"
+      ],
+      "title": "ArtifactProvenance",
+      "type": "object"
+    },
+    "AssetAddOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetMaterial"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position",
+          "type": "array"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "rotation": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rotation"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "const": "asset_add",
+          "default": "asset_add",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_id",
+        "asset_id",
+        "position"
+      ],
+      "title": "AssetAddOperation",
+      "type": "object"
+    },
+    "AssetMaterial": {
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "finish": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finish"
+        },
+        "material": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material"
+        },
+        "materials": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Materials",
+          "type": "array"
+        }
+      },
+      "title": "AssetMaterial",
+      "type": "object"
+    },
+    "AssetMaterialPatchOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/AssetMaterial"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "type": {
+          "const": "asset_material_patch",
+          "default": "asset_material_patch",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_id",
+        "patch"
+      ],
+      "title": "AssetMaterialPatchOperation",
+      "type": "object"
+    },
+    "AssetRemoveOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "type": {
+          "const": "asset_remove",
+          "default": "asset_remove",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_id"
+      ],
+      "title": "AssetRemoveOperation",
+      "type": "object"
+    },
+    "AssetReplaceOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetMaterial"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "position": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "rotation": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rotation"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "const": "asset_replace",
+          "default": "asset_replace",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_id",
+        "asset_id"
+      ],
+      "title": "AssetReplaceOperation",
+      "type": "object"
+    },
+    "AssetSnapshot": {
+      "description": "Public Product facts as they appear inside a caller-owned document.",
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "available_colors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Available Colors",
+          "type": "array"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category"
+        },
+        "center": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Center"
+        },
+        "company_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Company Name"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currency"
+        },
+        "depth": {
+          "title": "Depth",
+          "type": "number"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "front_view": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Front View"
+        },
+        "height": {
+          "title": "Height",
+          "type": "number"
+        },
+        "image_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Ref"
+        },
+        "materials": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Materials",
+          "type": "array"
+        },
+        "model_ref": {
+          "title": "Model Ref",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "price_amount": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price Amount"
+        },
+        "product_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product Url"
+        },
+        "style": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style"
+        },
+        "topdown_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Topdown Ref"
+        },
+        "width": {
+          "title": "Width",
+          "type": "number"
+        }
+      },
+      "required": [
+        "asset_id",
+        "name",
+        "model_ref",
+        "width",
+        "depth",
+        "height"
+      ],
+      "title": "AssetSnapshot",
+      "type": "object"
+    },
+    "AssetTransform": {
+      "properties": {
+        "position": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Position",
+          "type": "array"
+        },
+        "rotation": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Rotation",
+          "type": "array"
+        },
+        "scale": {
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Scale",
+          "type": "array"
+        }
+      },
+      "required": [
+        "position",
+        "rotation",
+        "scale"
+      ],
+      "title": "AssetTransform",
+      "type": "object"
+    },
+    "AssetTransformOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "rotation": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rotation"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "type": {
+          "const": "asset_transform",
+          "default": "asset_transform",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_id"
+      ],
+      "title": "AssetTransformOperation",
+      "type": "object"
+    },
+    "CandidateFailed": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "candidate_failed",
+          "default": "candidate_failed",
+          "title": "Result",
+          "type": "string"
+        },
+        "root_action": {
+          "enum": [
+            "new_design",
+            "move_product_instances",
+            "design_question",
+            "unsupported_or_unclear"
+          ],
+          "title": "Root Action",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_action",
+        "message"
+      ],
+      "title": "CandidateFailed",
+      "type": "object"
+    },
+    "CandidateSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "CandidateSummary",
+      "type": "object"
+    },
+    "CatalogFinish": {
+      "properties": {
+        "finish_id": {
+          "title": "Finish Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "catalog",
+          "default": "catalog",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finish_id"
+      ],
+      "title": "CatalogFinish",
+      "type": "object"
+    },
+    "CurtainConfig": {
+      "properties": {
+        "color": {
+          "title": "Color",
+          "type": "string"
+        },
+        "fabric": {
+          "enum": [
+            "linen",
+            "velvet",
+            "cotton",
+            "silk",
+            "voile"
+          ],
+          "title": "Fabric",
+          "type": "string"
+        },
+        "shape": {
+          "enum": [
+            "sheer",
+            "drape",
+            "blinds",
+            "none",
+            "pleated",
+            "eyelet",
+            "valance",
+            "roman",
+            "cafe"
+          ],
+          "title": "Shape",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shape",
+        "fabric",
+        "color"
+      ],
+      "title": "CurtainConfig",
+      "type": "object"
+    },
+    "DecisionChoice": {
+      "additionalProperties": false,
+      "description": "One explicit trade-off the caller may select for a hard-constraint conflict.",
+      "properties": {
+        "choice_id": {
+          "minLength": 1,
+          "title": "Choice Id",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "trade_off": {
+          "minLength": 1,
+          "title": "Trade Off",
+          "type": "string"
+        }
+      },
+      "required": [
+        "choice_id",
+        "label",
+        "trade_off"
+      ],
+      "title": "DecisionChoice",
+      "type": "object"
+    },
+    "DecisionConflict": {
+      "additionalProperties": false,
+      "description": "One stable conflict and the trade-offs that can resolve it.",
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/DecisionChoice"
+          },
+          "minItems": 2,
+          "title": "Choices",
+          "type": "array"
+        },
+        "conflict_id": {
+          "minLength": 1,
+          "title": "Conflict Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "requirement_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Requirement Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "conflict_id",
+        "requirement_ids",
+        "message",
+        "choices"
+      ],
+      "title": "DecisionConflict",
+      "type": "object"
+    },
+    "DecisionRequired": {
+      "additionalProperties": false,
+      "description": "A caller choice is needed; no Candidate or operation batch is proposed.",
+      "properties": {
+        "base_revision": {
+          "title": "Base Revision",
+          "type": "integer"
+        },
+        "conflicts": {
+          "items": {
+            "$ref": "#/$defs/DecisionConflict"
+          },
+          "minItems": 1,
+          "title": "Conflicts",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "decision_required",
+          "default": "decision_required",
+          "title": "Result",
+          "type": "string"
+        },
+        "root_action": {
+          "enum": [
+            "new_design",
+            "move_product_instances",
+            "design_question",
+            "unsupported_or_unclear"
+          ],
+          "title": "Root Action",
+          "type": "string"
+        },
+        "safe_design": {
+          "$ref": "#/$defs/StudioDesignDocument"
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_action",
+        "base_revision",
+        "safe_design",
+        "conflicts",
+        "message"
+      ],
+      "title": "DecisionRequired",
+      "type": "object"
+    },
+    "DesignDirection": {
+      "additionalProperties": false,
+      "description": "The non-catalog, non-coordinate guidance that shapes a Design Plan.",
+      "properties": {
+        "focal_point": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Focal Point"
+        },
+        "functional_zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Functional Zones",
+          "type": "array"
+        },
+        "materials": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Materials",
+          "type": "array"
+        },
+        "palette": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Palette",
+          "type": "array"
+        },
+        "priorities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Priorities",
+          "type": "array"
+        },
+        "style": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "DesignDirection",
+      "type": "object"
+    },
+    "DesignEntity": {
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "asset_snapshot": {
+          "$ref": "#/$defs/AssetSnapshot"
+        },
+        "material": {
+          "$ref": "#/$defs/AssetMaterial"
+        },
+        "transform": {
+          "$ref": "#/$defs/AssetTransform"
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_snapshot",
+        "transform"
+      ],
+      "title": "DesignEntity",
+      "type": "object"
+    },
+    "DesignPlan": {
+      "additionalProperties": false,
+      "description": "Architect-owned direction, requirements, assumptions, and trade-offs.\n\nThis shape intentionally has no Product-id, Product Snapshot, placement, or\ncoordinate fields. Those belong to later specialist handoffs.",
+      "properties": {
+        "allowed_preference_trade_offs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Preference Trade Offs",
+          "type": "array"
+        },
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "direction": {
+          "$ref": "#/$defs/DesignDirection"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ArtifactProvenance"
+        },
+        "requirements": {
+          "items": {
+            "$ref": "#/$defs/DesignRequirement"
+          },
+          "title": "Requirements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "provenance",
+        "direction"
+      ],
+      "title": "DesignPlan",
+      "type": "object"
+    },
+    "DesignRequirement": {
+      "additionalProperties": false,
+      "description": "A stable, verifiable design statement rather than a prompt fragment.",
+      "properties": {
+        "category": {
+          "enum": [
+            "functional",
+            "spatial",
+            "aesthetic",
+            "material",
+            "budget"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "user_request",
+            "baseline_design",
+            "trusted_system_fact"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "statement": {
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "strength": {
+          "enum": [
+            "hard_constraint",
+            "soft_preference"
+          ],
+          "title": "Strength",
+          "type": "string"
+        },
+        "verification_method": {
+          "enum": [
+            "deterministic_validation",
+            "design_review",
+            "catalog_hydration",
+            "caller_decision"
+          ],
+          "title": "Verification Method",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "source",
+        "strength",
+        "category",
+        "verification_method"
+      ],
+      "title": "DesignRequirement",
+      "type": "object"
+    },
+    "DoorOpening": {
+      "properties": {
+        "center": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Center",
+          "type": "array"
+        },
+        "depth": {
+          "title": "Depth",
+          "type": "number"
+        },
+        "height": {
+          "title": "Height",
+          "type": "number"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "style_id": {
+          "anyOf": [
+            {
+              "enum": [
+                "single-panel",
+                "glass",
+                "french-double",
+                "double-panel",
+                "bifold-double",
+                "glass-double"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style Id"
+        },
+        "surface_key": {
+          "enum": [
+            "back",
+            "front",
+            "left",
+            "right"
+          ],
+          "title": "Surface Key",
+          "type": "string"
+        },
+        "width": {
+          "title": "Width",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "surface_key",
+        "center",
+        "width",
+        "depth",
+        "height"
+      ],
+      "title": "DoorOpening",
+      "type": "object"
+    },
+    "InvalidInput": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "invalid_input",
+          "default": "invalid_input",
+          "title": "Result",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "InvalidInput",
+      "type": "object"
+    },
+    "KnownCost": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "title": "Amount"
+        },
+        "currency": {
+          "default": "USD",
+          "title": "Currency",
+          "type": "string"
+        },
+        "incomplete": {
+          "default": false,
+          "title": "Incomplete",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "amount"
+      ],
+      "title": "KnownCost",
+      "type": "object"
+    },
+    "LoadedSkill": {
+      "additionalProperties": false,
+      "description": "One trusted Skill loaded while producing an artifact.",
+      "properties": {
+        "digest": {
+          "minLength": 1,
+          "title": "Digest",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "digest"
+      ],
+      "title": "LoadedSkill",
+      "type": "object"
+    },
+    "NoChange": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "no_change",
+          "default": "no_change",
+          "title": "Result",
+          "type": "string"
+        },
+        "root_action": {
+          "enum": [
+            "new_design",
+            "move_product_instances",
+            "design_question",
+            "unsupported_or_unclear"
+          ],
+          "title": "Root Action",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_action",
+        "message"
+      ],
+      "title": "NoChange",
+      "type": "object"
+    },
+    "PaintFinish": {
+      "properties": {
+        "color": {
+          "title": "Color",
+          "type": "string"
+        },
+        "type": {
+          "const": "paint",
+          "default": "paint",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "color"
+      ],
+      "title": "PaintFinish",
+      "type": "object"
+    },
+    "PreviewResult": {
+      "additionalProperties": false,
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Failure"
+        },
+        "image_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Ref"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "PreviewResult",
+      "type": "object"
+    },
+    "ProductChoice": {
+      "additionalProperties": false,
+      "description": "Architect's intentional Product identity, quantity, purpose, and coverage.",
+      "properties": {
+        "curation_candidate_id": {
+          "minLength": 1,
+          "title": "Curation Candidate Id",
+          "type": "string"
+        },
+        "product_id": {
+          "minLength": 1,
+          "title": "Product Id",
+          "type": "string"
+        },
+        "purpose": {
+          "minLength": 1,
+          "title": "Purpose",
+          "type": "string"
+        },
+        "quantity": {
+          "minimum": 1,
+          "title": "Quantity",
+          "type": "integer"
+        },
+        "requirement_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        },
+        "selection_id": {
+          "minLength": 1,
+          "title": "Selection Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "selection_id",
+        "product_id",
+        "quantity",
+        "purpose",
+        "requirement_ids",
+        "curation_candidate_id"
+      ],
+      "title": "ProductChoice",
+      "type": "object"
+    },
+    "ProductSelection": {
+      "additionalProperties": false,
+      "description": "Architect's final Product identities, quantities, purposes, and coverage.\n\nThe model may produce this artifact but cannot attach Product Snapshot facts to\nit. Deterministic catalog hydration attaches authoritative Snapshots only while\nconstructing the Candidate Design.",
+      "properties": {
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ArtifactProvenance"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/ProductChoice"
+          },
+          "title": "Selections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "provenance"
+      ],
+      "title": "ProductSelection",
+      "type": "object"
+    },
+    "ProposedOperationBatch": {
+      "additionalProperties": false,
+      "description": "Ordered operations derived from a Validated Candidate against one revision.",
+      "properties": {
+        "base_revision": {
+          "title": "Base Revision",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "asset_add": "#/$defs/AssetAddOperation",
+                "asset_material_patch": "#/$defs/AssetMaterialPatchOperation",
+                "asset_remove": "#/$defs/AssetRemoveOperation",
+                "asset_replace": "#/$defs/AssetReplaceOperation",
+                "asset_transform": "#/$defs/AssetTransformOperation",
+                "room_geometry_patch": "#/$defs/RoomGeometryPatchOperation",
+                "studio_state_patch": "#/$defs/StudioStatePatchOperation",
+                "surface_finish_set": "#/$defs/SurfaceFinishSetOperation"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AssetAddOperation"
+              },
+              {
+                "$ref": "#/$defs/AssetRemoveOperation"
+              },
+              {
+                "$ref": "#/$defs/AssetTransformOperation"
+              },
+              {
+                "$ref": "#/$defs/AssetReplaceOperation"
+              },
+              {
+                "$ref": "#/$defs/AssetMaterialPatchOperation"
+              },
+              {
+                "$ref": "#/$defs/SurfaceFinishSetOperation"
+              },
+              {
+                "$ref": "#/$defs/RoomGeometryPatchOperation"
+              },
+              {
+                "$ref": "#/$defs/StudioStatePatchOperation"
+              }
+            ]
+          },
+          "title": "Operations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "base_revision",
+        "operations"
+      ],
+      "title": "ProposedOperationBatch",
+      "type": "object"
+    },
+    "ReviewDecision": {
+      "additionalProperties": false,
+      "description": "The Design Reviewer's decision, distinct from factual Validation.",
+      "properties": {
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "outcome": {
+          "enum": [
+            "not_applicable",
+            "approved",
+            "approved_with_advice",
+            "repair_required"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ArtifactProvenance"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "provenance",
+        "outcome"
+      ],
+      "title": "ReviewDecision",
+      "type": "object"
+    },
+    "ReviewEvidence": {
+      "additionalProperties": false,
+      "description": "Concrete evidence supporting a Design Review finding.",
+      "properties": {
+        "detail": {
+          "minLength": 1,
+          "title": "Detail",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "detail"
+      ],
+      "title": "ReviewEvidence",
+      "type": "object"
+    },
+    "ReviewFinding": {
+      "additionalProperties": false,
+      "description": "An advisory or eligible blocking Design Review observation.",
+      "properties": {
+        "basis": {
+          "enum": [
+            "design_requirement",
+            "hard_constraint",
+            "product_purpose_mismatch",
+            "aesthetic_observation"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/ReviewEvidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "repair_owner": {
+          "anyOf": [
+            {
+              "enum": [
+                "architect",
+                "asset_curator",
+                "spatial_planner"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repair Owner"
+        },
+        "requirement_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requirement Id"
+        },
+        "severity": {
+          "enum": [
+            "advisory",
+            "blocking"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "severity",
+        "basis",
+        "message"
+      ],
+      "title": "ReviewFinding",
+      "type": "object"
+    },
+    "RoomContainer": {
+      "properties": {
+        "geometry": {
+          "$ref": "#/$defs/RoomGeometry"
+        },
+        "room_id": {
+          "title": "Room Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "room_id",
+        "geometry"
+      ],
+      "title": "RoomContainer",
+      "type": "object"
+    },
+    "RoomGeometry": {
+      "properties": {
+        "room_area": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Room Area",
+          "type": "array"
+        },
+        "room_doors": {
+          "items": {
+            "$ref": "#/$defs/DoorOpening"
+          },
+          "title": "Room Doors",
+          "type": "array"
+        },
+        "room_vertices": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Room Vertices",
+          "type": "array"
+        },
+        "room_windows": {
+          "items": {
+            "$ref": "#/$defs/WindowOpening"
+          },
+          "title": "Room Windows",
+          "type": "array"
+        },
+        "wall_height": {
+          "title": "Wall Height",
+          "type": "number"
+        }
+      },
+      "required": [
+        "room_area",
+        "room_vertices",
+        "wall_height"
+      ],
+      "title": "RoomGeometry",
+      "type": "object"
+    },
+    "RoomGeometryPatch": {
+      "description": "Partial<RoomGeometry>.",
+      "properties": {
+        "room_area": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Area"
+        },
+        "room_doors": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DoorOpening"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Doors"
+        },
+        "room_vertices": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Vertices"
+        },
+        "room_windows": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/WindowOpening"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Windows"
+        },
+        "wall_height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Height"
+        }
+      },
+      "title": "RoomGeometryPatch",
+      "type": "object"
+    },
+    "RoomGeometryPatchOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/RoomGeometryPatch"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "type": {
+          "const": "room_geometry_patch",
+          "default": "room_geometry_patch",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "patch"
+      ],
+      "title": "RoomGeometryPatchOperation",
+      "type": "object"
+    },
+    "RunFailed": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "run_failed",
+          "default": "run_failed",
+          "title": "Result",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "RunFailed",
+      "type": "object"
+    },
+    "StudioDesignDocument": {
+      "properties": {
+        "entities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DesignEntity"
+          },
+          "title": "Entities",
+          "type": "object"
+        },
+        "room": {
+          "$ref": "#/$defs/RoomContainer"
+        },
+        "schema_version": {
+          "const": "studio-design.v2",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "studio_state": {
+          "$ref": "#/$defs/StudioState"
+        },
+        "surface_finishes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SurfaceFinish"
+          },
+          "propertyNames": {
+            "enum": [
+              "back",
+              "front",
+              "left",
+              "right",
+              "floor",
+              "ceiling"
+            ]
+          },
+          "title": "Surface Finishes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema_version",
+        "room",
+        "studio_state"
+      ],
+      "title": "StudioDesignDocument",
+      "type": "object"
+    },
+    "StudioState": {
+      "properties": {
+        "budget_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Label"
+        },
+        "curtain_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CurtainConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "custom_budget_value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Custom Budget Value"
+        },
+        "fabric_palette_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fabric Palette Id"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "room_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Type"
+        },
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "shape_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "rectangle",
+                "l-shape",
+                "u-shape",
+                "t-shape"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shape Type"
+        },
+        "style_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style Name"
+        }
+      },
+      "required": [
+        "schema_version"
+      ],
+      "title": "StudioState",
+      "type": "object"
+    },
+    "StudioStatePatch": {
+      "description": "Omit<Partial<StudioState>, 'schema_version'>.",
+      "properties": {
+        "budget_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Label"
+        },
+        "curtain_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CurtainConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "custom_budget_value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Custom Budget Value"
+        },
+        "fabric_palette_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fabric Palette Id"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "room_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Type"
+        },
+        "shape_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "rectangle",
+                "l-shape",
+                "u-shape",
+                "t-shape"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shape Type"
+        },
+        "style_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style Name"
+        }
+      },
+      "title": "StudioStatePatch",
+      "type": "object"
+    },
+    "StudioStatePatchOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/StudioStatePatch"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "type": {
+          "const": "studio_state_patch",
+          "default": "studio_state_patch",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "patch"
+      ],
+      "title": "StudioStatePatchOperation",
+      "type": "object"
+    },
+    "SurfaceFinish": {
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "finish_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finish Id"
+        },
+        "kind": {
+          "enum": [
+            "paint",
+            "wallpaper",
+            "panel",
+            "flooring"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "normal_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normal Ref"
+        },
+        "roughness_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Roughness Ref"
+        },
+        "texture_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Texture Ref"
+        },
+        "tiling": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tiling"
+        }
+      },
+      "required": [
+        "kind",
+        "label"
+      ],
+      "title": "SurfaceFinish",
+      "type": "object"
+    },
+    "SurfaceFinishSetOperation": {
+      "properties": {
+        "action_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "normal",
+                "undo",
+                "redo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Source"
+        },
+        "finish": {
+          "discriminator": {
+            "mapping": {
+              "catalog": "#/$defs/CatalogFinish",
+              "paint": "#/$defs/PaintFinish"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PaintFinish"
+            },
+            {
+              "$ref": "#/$defs/CatalogFinish"
+            }
+          ],
+          "title": "Finish"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "related_operation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related Operation Id"
+        },
+        "surface_key": {
+          "enum": [
+            "back",
+            "front",
+            "left",
+            "right",
+            "floor",
+            "ceiling"
+          ],
+          "title": "Surface Key",
+          "type": "string"
+        },
+        "type": {
+          "const": "surface_finish_set",
+          "default": "surface_finish_set",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "surface_key",
+        "finish"
+      ],
+      "title": "SurfaceFinishSetOperation",
+      "type": "object"
+    },
+    "Unsupported": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "result": {
+          "const": "unsupported",
+          "default": "unsupported",
+          "title": "Result",
+          "type": "string"
+        },
+        "safe_design": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StudioDesignDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "Unsupported",
+      "type": "object"
+    },
+    "ValidatedCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "base_revision": {
+          "title": "Base Revision",
+          "type": "integer"
+        },
+        "batch": {
+          "$ref": "#/$defs/ProposedOperationBatch"
+        },
+        "design": {
+          "$ref": "#/$defs/StudioDesignDocument"
+        },
+        "design_plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DesignPlan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "known_cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnownCost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "product_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "replay_verified": {
+          "const": true,
+          "title": "Replay Verified",
+          "type": "boolean"
+        },
+        "report": {
+          "$ref": "#/$defs/ValidationReport"
+        },
+        "result": {
+          "const": "validated_candidate",
+          "default": "validated_candidate",
+          "title": "Result",
+          "type": "string"
+        },
+        "review": {
+          "$ref": "#/$defs/ReviewDecision"
+        },
+        "root_action": {
+          "enum": [
+            "new_design",
+            "move_product_instances",
+            "design_question",
+            "unsupported_or_unclear"
+          ],
+          "title": "Root Action",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "design-run-result.v1",
+          "default": "design-run-result.v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/CandidateSummary"
+        }
+      },
+      "required": [
+        "root_action",
+        "base_revision",
+        "design",
+        "batch",
+        "replay_verified",
+        "report",
+        "review",
+        "summary",
+        "message"
+      ],
+      "title": "ValidatedCandidate",
+      "type": "object"
+    },
+    "ValidationIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "title": "Evidence",
+          "type": "string"
+        },
+        "explanation": {
+          "title": "Explanation",
+          "type": "string"
+        },
+        "identities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Identities",
+          "type": "array"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "evidence",
+        "explanation"
+      ],
+      "title": "ValidationIssue",
+      "type": "object"
+    },
+    "ValidationReport": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ValidationReport",
+      "type": "object"
+    },
+    "WindowOpening": {
+      "properties": {
+        "center": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Center",
+          "type": "array"
+        },
+        "curtain": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CurtainConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "depth": {
+          "title": "Depth",
+          "type": "number"
+        },
+        "height": {
+          "title": "Height",
+          "type": "number"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "sill_height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sill Height"
+        },
+        "style_id": {
+          "anyOf": [
+            {
+              "enum": [
+                "single-hung",
+                "casement",
+                "picture",
+                "bay"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style Id"
+        },
+        "surface_key": {
+          "enum": [
+            "back",
+            "front",
+            "left",
+            "right"
+          ],
+          "title": "Surface Key",
+          "type": "string"
+        },
+        "width": {
+          "title": "Width",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "surface_key",
+        "center",
+        "width",
+        "depth",
+        "height"
+      ],
+      "title": "WindowOpening",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "answer": "#/$defs/Answer",
+      "candidate_failed": "#/$defs/CandidateFailed",
+      "decision_required": "#/$defs/DecisionRequired",
+      "invalid_input": "#/$defs/InvalidInput",
+      "no_change": "#/$defs/NoChange",
+      "run_failed": "#/$defs/RunFailed",
+      "unsupported": "#/$defs/Unsupported",
+      "validated_candidate": "#/$defs/ValidatedCandidate"
+    },
+    "propertyName": "result"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ValidatedCandidate"
+    },
+    {
+      "$ref": "#/$defs/Answer"
+    },
+    {
+      "$ref": "#/$defs/NoChange"
+    },
+    {
+      "$ref": "#/$defs/Unsupported"
+    },
+    {
+      "$ref": "#/$defs/InvalidInput"
+    },
+    {
+      "$ref": "#/$defs/CandidateFailed"
+    },
+    {
+      "$ref": "#/$defs/RunFailed"
+    },
+    {
+      "$ref": "#/$defs/DecisionRequired"
+    }
+  ]
+}

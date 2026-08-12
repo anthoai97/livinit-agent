@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from livinit_agent.catalog import CatalogTransportError, ProductCatalog, build_catalog
 from livinit_agent.classify import classify_request
 from livinit_agent.context import room_summary
+from livinit_agent.contracts.design import ArtifactProvenance, ReviewDecision
 from livinit_agent.contracts.io import (
     Answer,
     CallerInput,
@@ -143,6 +144,19 @@ def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
 
 
 _CompletedResult = Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed
+
+
+def _review_not_applicable() -> ReviewDecision:
+    """Record the pre-review first-slice outcome in the new public result contract."""
+    return ReviewDecision(
+        artifact_id=uuid.uuid4().hex,
+        provenance=ArtifactProvenance(
+            run_id=uuid.uuid4().hex,
+            producer="orchestrator",
+            attempt=1,
+        ),
+        outcome="not_applicable",
+    )
 
 
 def _completed(
@@ -423,6 +437,7 @@ class State(TypedDict, total=False):
     baseline: dict[str, Any]
     baseline_revision: int
     max_budget_usd: Any
+    decision_response: dict[str, str] | None
     # Application-owned thread State, checkpointed for user-visible continuity: the
     # user-visible messages and the last observed baseline revision + canonical digest.
     # Deterministic reducers/writes only; no model writes here, and no duplicate
@@ -498,6 +513,7 @@ def build_design_conversation(
         baseline = state.get("baseline")
         baseline_revision = state.get("baseline_revision")
         max_budget_usd = state.get("max_budget_usd")
+        decision_response = state.get("decision_response")
         if _development_chat_compat_enabled():
             chat_message = _latest_human_message(state.get("messages"))
             if chat_message is not None:
@@ -521,6 +537,7 @@ def build_design_conversation(
                     "baseline": baseline,
                     "baseline_revision": baseline_revision,
                     "max_budget_usd": max_budget_usd,
+                    "decision_response": decision_response,
                 }
             )
         except ValidationError:
@@ -578,6 +595,11 @@ def build_design_conversation(
             "baseline": turn.baseline.model_dump(mode="json"),
             "baseline_revision": turn.baseline_revision,
             "max_budget_usd": turn.max_budget_usd,
+            "decision_response": (
+                turn.decision_response.model_dump(mode="json")
+                if turn.decision_response is not None
+                else None
+            ),
             "result": {},
             "last_baseline_revision": current_revision,
             "last_baseline_digest": current_digest,
@@ -725,8 +747,11 @@ def build_design_conversation(
         result = ValidatedCandidate(
             root_action="move_product_instances",
             base_revision=state["baseline_revision"],
+            design=candidate,
             batch=batch,
+            replay_verified=True,
             report=report,
+            review=_review_not_applicable(),
             summary=CandidateSummary(text=f"Moved {len(operations)} product instance(s)."),
             known_cost=known_cost(candidate),
             preview=_preview(candidate),
@@ -891,8 +916,11 @@ def build_design_conversation(
         result = ValidatedCandidate(
             root_action="new_design",
             base_revision=state["baseline_revision"],
+            design=candidate,
             batch=batch,
+            replay_verified=True,
             report=report,
+            review=_review_not_applicable(),
             summary=CandidateSummary(
                 text=f"Created a design with {len(candidate.entities)} product instance(s)."
             ),
@@ -947,24 +975,40 @@ def build_design_conversation(
         the ``messages`` channel. Present those failures there without changing the
         production caller contract.
         """
-        if not state.get("development_chat_mode", False):
-            return {}
-        messages = state.get("messages") or []
-        last_message = messages[-1] if messages else None
-        if isinstance(last_message, dict) and last_message.get("type") == "ai":
-            return {}
         result = state.get("result")
         if not isinstance(result, dict) or not isinstance(result.get("message"), str):
             return {}
-        return {
-            "messages": [
-                {
-                    "id": uuid.uuid4().hex,
-                    "type": "ai",
-                    "content": result["message"],
+        completed: dict[str, Any] = {}
+        # A terminal error may happen after the caller baseline parsed but before a
+        # Candidate exists. Preserve that safe, caller-owned document for the FE;
+        # malformed input has no parsed document and therefore intentionally gets no
+        # safe Design. The success branch already carries its replay-verified Design.
+        if result.get("result") != "validated_candidate" and result.get("safe_design") is None:
+            try:
+                safe_design = StudioDesignDocument.model_validate(state.get("baseline"))
+            except ValidationError:
+                pass
+            else:
+                completed["result"] = {
+                    **result,
+                    "safe_design": safe_design.model_dump(mode="json"),
                 }
-            ]
-        }
+                result = completed["result"]
+
+        if not state.get("development_chat_mode", False):
+            return completed
+        messages = state.get("messages") or []
+        last_message = messages[-1] if messages else None
+        if isinstance(last_message, dict) and last_message.get("type") == "ai":
+            return completed
+        completed["messages"] = [
+            {
+                "id": uuid.uuid4().hex,
+                "type": "ai",
+                "content": result["message"],
+            }
+        ]
+        return completed
 
     def after_prepare(state: State) -> str:
         return "end" if state.get("result") else "classify"

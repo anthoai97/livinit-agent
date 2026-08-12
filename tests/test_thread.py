@@ -43,13 +43,15 @@ def _questions_module(turns: int) -> Any:
 
 
 def test_thread_state_channels_are_minimal() -> None:
-    # Only user-visible messages and the two baseline markers are application-owned
-    # continuity State; no Design, Candidate, report, or batch channel is checkpointed.
+    # The caller's typed turn fields are separate from the only application-owned
+    # continuity State: user-visible messages and baseline markers. No Design,
+    # Candidate, report, or batch channel is checkpointed.
     assert set(State.__annotations__) == {
         "message",
         "baseline",
         "baseline_revision",
         "max_budget_usd",
+        "decision_response",
         "messages",
         "last_baseline_revision",
         "last_baseline_digest",

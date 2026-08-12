@@ -7,6 +7,7 @@ from typing import Any
 from langgraph.checkpoint.memory import InMemorySaver
 
 from livinit_agent.classify import Classification
+from livinit_agent.contracts.studio import StudioDesignDocument
 from livinit_agent.designer import DesignAnswer, DesignerError, DesignerLimitError
 from livinit_agent.graph import MAX_CONTEXT_INSTANCES, build_design_conversation
 
@@ -35,7 +36,33 @@ def test_design_question_returns_an_answer_with_evidence_and_no_batch() -> None:
     assert result["result"] == "answer"
     assert result["message"] == "The room is 4m by 3m."
     assert result["evidence"] == ["room dimensions"]
+    expected_safe_design = StudioDesignDocument.model_validate(studio_document()).model_dump(
+        mode="json"
+    )
+    assert result["safe_design"] == expected_safe_design
     assert "batch" not in result
+
+
+def test_decision_response_is_retained_at_the_graph_input_boundary() -> None:
+    designer = ScriptedDesigner(answer=DesignAnswer(answer="ok", evidence=[]))
+
+    state = _run(
+        {
+            "message": "Keep seating capacity.",
+            "baseline": studio_document(),
+            "baseline_revision": 0,
+            "decision_response": {
+                "conflict_id": "conflict-budget-size",
+                "choice_id": "keep-seating",
+            },
+        },
+        designer=designer,
+    )
+
+    assert state["decision_response"] == {
+        "conflict_id": "conflict-budget-size",
+        "choice_id": "keep-seating",
+    }
 
 
 def test_designer_receives_a_bounded_projection_of_baseline_product_instances() -> None:
