@@ -46,12 +46,28 @@ _Avoid_: Accepted Design, committed Design
 A user request that may produce a Candidate Design from a Baseline Design.
 _Avoid_: Mutation, edit prompt
 
+**Design Artifact**:
+A typed, invocation-local design decision or evidence item exchanged between specialist roles. It has an identity and provenance but is not Conversation Thread memory or a persisted Design.
+_Avoid_: Agent message, checkpointed Design, generic state payload
+
+**Design Plan**:
+The Architect's Design Artifact containing the Design Direction, stable Design Requirements, assumptions, and allowed trade-offs. It contains no catalog Product identity or placement coordinates.
+_Avoid_: Prompt, Product Selection, Layout Proposal
+
+**Design Requirement**:
+A stable, identified statement derived from the user request, Baseline Design, or trusted system facts. It records its source, strength, category, and verification method.
+_Avoid_: Prompt fragment, Review Finding
+
 **Design Direction**:
 The style, palette, materials, focal point, functional zones, and priorities that guide a Design.
 _Avoid_: Style prompt, mood
 
+**Curation Packet**:
+A bounded, evidence-backed set of ranked Product candidates prepared by the Asset Curator for an Architect decision.
+_Avoid_: RAG result, catalog dump, Product Selection
+
 **Product Selection**:
-The Products, Product Snapshots, quantities, and purposes chosen for a Candidate Design.
+The exact Product identities, quantities, and purposes chosen by the Architect from a Curation Packet for a Candidate Design. Deterministic hydration attaches authoritative Product Snapshots afterward.
 _Avoid_: Selected assets, RAG result
 
 **Layout Proposal**:
@@ -61,6 +77,18 @@ _Avoid_: Layout JSON, coordinates output
 **Validation Report**:
 The factual result of checking a Candidate Design against its spatial, Product, and budget constraints.
 _Avoid_: Agent review, LLM validation
+
+**Review Decision**:
+The Design Reviewer's evidenced decision to approve a factually valid Candidate Design, approve it with advice, or request a targeted repair.
+_Avoid_: Validation Report, aesthetic veto
+
+**Review Finding**:
+An evidenced Design Review observation tied to a Design Requirement, Hard Constraint, or Product-purpose mismatch. It is advisory unless it identifies a permitted blocking basis and responsible owner.
+_Avoid_: Validation Issue, unsupported opinion
+
+**Repair Directive**:
+A typed instruction that routes actionable evidence to the responsible specialist and identifies which downstream Design Artifacts must be rebuilt.
+_Avoid_: Retry prompt, complete workflow restart
 
 **Preview**:
 A visual representation rendered from a Validated Candidate or Baseline Design.
@@ -73,12 +101,16 @@ _Avoid_: Final cost, guaranteed price
 ## Constraints
 
 **Hard Constraint**:
-A user requirement or physical fact that the Designer cannot relax.
+A user requirement or physical fact that the service cannot relax.
 _Avoid_: Preference, optimization target
 
 **Soft Preference**:
 A user priority that may be traded against another preference when the trade-off is explained.
 _Avoid_: Hard Constraint, optional noise
+
+**Decision Required**:
+A terminal outcome used when conflicting Hard Constraints require the caller to choose an explicit trade-off before another turn can continue.
+_Avoid_: Automatic relaxation, Candidate failure
 
 **Room Model**:
 A description of trusted room geometry, openings, and their provenance.
@@ -94,9 +126,33 @@ _Avoid_: Design persistence, revision history
 The supported user intent that selects one workflow branch.
 _Avoid_: Studio Operation, graph node
 
-**Designer**:
-The single model-driven role that proposes design direction, Product identities, placements, repairs, and answers using bounded context and catalog tools.
-_Avoid_: Architect, Asset Curator, Spatial Planner, Design Reviewer
+**Orchestrator**:
+The deterministic workflow role that invokes specialists, validates typed handoffs, routes bounded repairs, and assembles the terminal result. It does not make model-driven design decisions.
+_Avoid_: Orchestrator Agent, fifth specialist
+
+**Architect**:
+The specialist that owns the Design Plan, makes the final Product Selection from curated evidence, resolves design-level trade-offs, and answers bounded Design questions.
+_Avoid_: General agent, Orchestrator
+
+**Asset Curator**:
+The specialist that uses authorized catalog Tools to prepare a Curation Packet. It does not make the final Product Selection.
+_Avoid_: RAG node, Product selector
+
+**Spatial Planner**:
+The specialist that proposes a Layout Proposal for exact Product quantities within the Room Model.
+_Avoid_: Geometry validator, layout fixer
+
+**Design Reviewer**:
+The specialist that reviews evidence against identified Design Requirements and may assign a supported issue to its responsible owner. It cannot override deterministic Validation.
+_Avoid_: Validator, repair agent
+
+**Context Builder**:
+The deterministic workflow component that projects the bounded evidence required by one specialist invocation.
+_Avoid_: Prompt concatenator, shared agent memory
+
+**Skill**:
+A trusted, project-owned instruction package that a permitted specialist may load on demand through progressive disclosure. A Skill guides use of already-authorized Tools and cannot grant new Tool access.
+_Avoid_: Tool, agent, graph node, validation rule
 
 **Validation Issue**:
 A deterministic factual finding that explains why a Candidate Design cannot become a Validated Candidate.
