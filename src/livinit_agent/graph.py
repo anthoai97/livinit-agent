@@ -58,6 +58,7 @@ from livinit_agent.contracts.io import (
     Unsupported,
     ValidatedCandidate,
     ValidationIssue,
+    canonical_terminal_result,
 )
 from livinit_agent.contracts.studio import StudioDesignDocument
 from livinit_agent.design_reviewer import (
@@ -222,20 +223,13 @@ def _completed(
     result: _CompletedResult,
     *,
     development_chat_mode: bool = False,
-    development_message: str | None = None,
 ) -> dict[str, Any]:
     """A completed conversational turn: the terminal result plus the appended pair of
     the user message and the terminal user-facing response."""
     if development_chat_mode:
-        # Agent Chat UI already submitted the human message. Its renderer expects an
-        # assistant-shaped message object rather than this Module's normal strings.
-        messages: list[Any] = [
-            {
-                "id": uuid.uuid4().hex,
-                "type": "ai",
-                "content": development_message or result.message,
-            }
-        ]
+        # Agent Chat UI already submitted the human message. Its single assistant
+        # message is added at the terminal boundary after canonical serialization.
+        messages: list[Any] = []
     else:
         messages = [user_message, result.message]
     return {
@@ -364,69 +358,15 @@ def _latest_human_message(messages: list[Any] | None) -> Any | None:
 def _recent_message_texts(messages: list[Any] | None) -> list[str]:
     history: list[str] = []
     for message in messages or []:
+        # Development assistant messages mirror the complete canonical FE result.
+        # Keep them visible for inspection, but do not feed that payload to a model.
+        if isinstance(message, dict) and message.get("type") == "ai":
+            continue
         text = _message_text(message)
         if not text:
             continue
-        # A development response can contain a self-contained SVG data URI. Keep it
-        # visible in Agent Chat, but never project those bytes back into model context.
-        text = text.partition("\n\n### Preview")[0]
         history.append(text)
     return history[-MAX_HISTORY_MESSAGES:]
-
-
-def _markdown_cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\n", " ")
-
-
-def _render_development_candidate(
-    result: ValidatedCandidate, candidate: StudioDesignDocument
-) -> str:
-    """A useful Agent Chat presentation; the structured production result is unchanged."""
-    rows: list[str] = []
-    for instance_id, entity in candidate.entities.items():
-        snapshot = entity.asset_snapshot
-        price = (
-            f"{snapshot.price_amount} {snapshot.currency or 'USD'}"
-            if snapshot.price_amount is not None
-            else "Unknown"
-        )
-        x, y, z = entity.transform.position
-        rows.append(
-            "| "
-            + " | ".join(
-                [
-                    _markdown_cell(snapshot.name),
-                    f"`{_markdown_cell(entity.asset_id)}`",
-                    f"`{_markdown_cell(instance_id)}`",
-                    _markdown_cell(price),
-                    f"({x:.2f}, {y:.2f}, {z:.2f})",
-                ]
-            )
-            + " |"
-        )
-
-    if result.known_cost is None:
-        total = "Unknown"
-    else:
-        total = f"{result.known_cost.amount} {result.known_cost.currency}"
-        if result.known_cost.incomplete:
-            total += " (some prices unknown)"
-
-    parts = [
-        "## Design ready",
-        result.summary.text,
-        "| Product | Product ID | Instance ID | Price | Centre (x, y, z) m |\n"
-        "|---|---|---|---:|---|\n"
-        + ("\n".join(rows) if rows else "| No products | — | — | — | — |"),
-        f"**Known total:** {total}  \n"
-        f"**Validation:** Passed {len(result.report.checks)} deterministic checks  \n"
-        f"**Operations ready:** {len(result.batch.operations)}",
-    ]
-    if result.preview is not None and result.preview.status == "ok" and result.preview.image_ref:
-        parts.append(f"### Preview\n\n![Top-down room preview]({result.preview.image_ref})")
-    elif result.preview is not None and result.preview.failure:
-        parts.append(f"### Preview\n\nPreview unavailable: {result.preview.failure}")
-    return "\n\n".join(parts)
 
 
 def _development_chat_baseline() -> dict[str, Any]:
@@ -518,9 +458,6 @@ def _complete_validated_candidate(
         state["message"],
         result,
         development_chat_mode=development_chat_mode,
-        development_message=(
-            _render_development_candidate(result, candidate) if development_chat_mode else None
-        ),
     )
     if not development_chat_mode:
         return completed
@@ -1463,17 +1400,24 @@ def build_design_conversation(
                 }
                 result = completed["result"]
 
+        canonical_result, serialized_result = canonical_terminal_result(result)
+        completed["result"] = canonical_result
+
         if not state.get("development_chat_mode", False):
             return completed
         messages = state.get("messages") or []
         last_message = messages[-1] if messages else None
-        if isinstance(last_message, dict) and last_message.get("type") == "ai":
-            return completed
         completed["messages"] = [
             {
-                "id": uuid.uuid4().hex,
+                "id": (
+                    last_message["id"]
+                    if isinstance(last_message, dict)
+                    and last_message.get("type") == "ai"
+                    and isinstance(last_message.get("id"), str)
+                    else uuid.uuid4().hex
+                ),
                 "type": "ai",
-                "content": result["message"],
+                "content": serialized_result,
             }
         ]
         return completed

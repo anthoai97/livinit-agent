@@ -10,6 +10,7 @@ documented ``langgraph dev`` procedure.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -175,7 +176,7 @@ def test_development_chat_compatibility_bridges_agent_chat_ui_messages(
     assert state["baseline_revision"] == 0
     assert state["messages"][0] == human_message
     assert state["messages"][1]["type"] == "ai"
-    assert state["messages"][1]["content"] == "ok"
+    assert json.loads(state["messages"][1]["content"]) == state["result"]
 
 
 def test_development_chat_compatibility_renders_terminal_failures(
@@ -199,7 +200,7 @@ def test_development_chat_compatibility_renders_terminal_failures(
     assert state["result"]["code"] == "designer_failed"
     assert state["messages"][0] == human_message
     assert state["messages"][1]["type"] == "ai"
-    assert state["messages"][1]["content"] == state["result"]["message"]
+    assert json.loads(state["messages"][1]["content"]) == state["result"]
 
 
 def test_development_chat_adopts_candidate_and_deduplicates_follow_up_history(
@@ -245,9 +246,10 @@ def test_development_chat_adopts_candidate_and_deduplicates_follow_up_history(
     assert first["result"]["result"] == "validated_candidate"
     assert first["baseline_revision"] == 1
     assert set(first["baseline"]["entities"]) == {"dev-sofa-instance"}
-    assert "Two-Seat Sofa" in first["messages"][-1]["content"]
-    assert "**Validation:** Passed" in first["messages"][-1]["content"]
-    assert "### Preview" in first["messages"][-1]["content"]
+    assert json.loads(first["messages"][-1]["content"]) == first["result"]
+    assert first["result"]["design"]["entities"]["dev-sofa-instance"]["asset_snapshot"][
+        "name"
+    ] == "Two-Seat Sofa"
 
     second_human = {
         "id": "human-2",

@@ -34,6 +34,7 @@ from livinit_agent.contracts.io import (
     TerminalResult,
     ValidatedCandidate,
     ValidationReport,
+    canonical_terminal_result,
 )
 from livinit_agent.contracts.operations import AssetTransformOperation
 
@@ -47,6 +48,15 @@ _RESULT_SCHEMA_PATH = (
 
 def test_generated_fe_result_schema_matches_the_executable_contract() -> None:
     assert json.loads(_RESULT_SCHEMA_PATH.read_text()) == _RESULTS.json_schema()
+
+
+def test_canonical_terminal_result_has_one_stable_fe_serialization() -> None:
+    payload = _validated_candidate().model_dump(mode="json")
+
+    normalized, serialized = canonical_terminal_result(payload)
+
+    assert json.loads(serialized) == normalized == payload
+    assert serialized == canonical_terminal_result(payload)[1]
 
 
 def _provenance() -> ArtifactProvenance:

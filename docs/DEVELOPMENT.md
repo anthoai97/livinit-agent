@@ -90,8 +90,12 @@ testing only, set `LIVINIT_DEV_CHAT_COMPAT=true`. The graph then reads the lates
 human chat message and uses a fixed empty 4m x 3m room at revision zero for the first
 turn. When a Candidate validates, the bridge adopts it as the next development
 baseline and increments the revision, so follow-up moves operate on the layout shown
-in the preceding response. A validated response includes a Product/placement table,
-known cost, Validation status, operation count, and a top-down Preview.
+in the preceding response. Every development assistant response is the compact,
+canonical serialization of the exact `state.values.result` FE object — including the
+complete replay-verified Design, exact operation batch, Product Snapshots, and
+terminal-safe Design where applicable. Use the Agent Chat message to inspect that
+JSON locally; production FE reads structured `state.values.result` directly and never
+parses assistant text.
 
 This bridge is intentionally unsuitable for production: it does not accept a real
 Studio baseline or represent the caller's room. Candidate adoption is only a local

@@ -8,10 +8,11 @@ produced in the first ticket; later tickets fill the mutating branches.
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from livinit_agent.contracts.design import DesignPlan, ProductSelection, ReviewDecision
 from livinit_agent.contracts.operations import StudioOperation
@@ -229,3 +230,16 @@ TerminalResult = Annotated[
     Field(discriminator="result"),
 ]
 """Discriminated union over the ``result`` field of the seven terminal results."""
+
+
+_TERMINAL_RESULT_ADAPTER: TypeAdapter[TerminalResult] = TypeAdapter(TerminalResult)
+
+
+def canonical_terminal_result(result: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Validate and serialize the public terminal result exactly once.
+
+    The dictionary remains the production FE payload in graph State. The JSON string
+    is the byte-stable development Agent Chat mirror of that same payload.
+    """
+    payload = _TERMINAL_RESULT_ADAPTER.validate_python(result).model_dump(mode="json")
+    return payload, json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
