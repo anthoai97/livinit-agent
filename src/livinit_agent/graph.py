@@ -82,6 +82,27 @@ from livinit_agent.domain.preview import top_down_preview
 from livinit_agent.domain.room import NormalizedRoom, RoomRejection, normalize_room
 from livinit_agent.domain.validation import known_cost, validate_move, validate_new_design
 from livinit_agent.model import ModelConfigError, ModelError, StructuredModel, build_model
+from livinit_agent.spatial_planner import (
+    ExistingProductInstanceFact,
+    LangChainSpatialPlanner,
+    MoveLayoutRequest,
+    NewLayoutRequest,
+    SpatialPlanner,
+    compact_room,
+    move_proposal_from_layout,
+    new_design_proposal_from_layout,
+    selected_product_facts,
+    validate_move_layout_handoff,
+    validate_new_layout_handoff,
+)
+from livinit_agent.specialists import (
+    LangChainArchitect,
+    LangChainAssetCurator,
+    NewDesignHandoff,
+    NewDesignHandoffRequest,
+    SpecialistError,
+    SpecialistLimitError,
+)
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
@@ -141,6 +162,17 @@ def _designer_run_failed(exc: DesignerError, detail: str) -> dict[str, Any]:
             ).model_dump(mode="json")
         }
     return {"result": RunFailed(code="designer_failed", message=detail).model_dump(mode="json")}
+
+
+def _specialist_run_failed(code: str) -> dict[str, Any]:
+    """Map a specialist failure to a safe, non-partial terminal result."""
+    messages = {
+        "model_or_tool_limit": "A specialist exceeded its model- or tool-call budget.",
+        "spatial_planner_failed": "The Spatial Planner could not produce a layout proposal.",
+        "specialist_handoff_failed": "A specialist handoff failed its typed boundary checks.",
+        "specialist_failed": "A specialist could not produce a valid design artifact.",
+    }
+    return {"result": RunFailed(code=code, message=messages[code]).model_dump(mode="json")}
 
 
 _CompletedResult = Answer | NoChange | Unsupported | ValidatedCandidate | CandidateFailed
@@ -483,11 +515,24 @@ def build_design_conversation(
     model: StructuredModel | None = None,
     designer: Designer | None = None,
     catalog: ProductCatalog | None = None,
+    architect: Any | None = None,
+    asset_curator: Any | None = None,
+    spatial_planner: SpatialPlanner | None = None,
 ) -> StateGraph[State, Any, Any, Any]:
     """Build the Module's graph. Compile without a checkpointer for Agent Server."""
     resolved_model = model
     resolved_designer = designer
     resolved_catalog = catalog
+    resolved_architect = architect
+    resolved_asset_curator = asset_curator
+    resolved_spatial_planner = spatial_planner
+    resolved_chat_model: Any | None = None
+    use_specialists = (
+        designer is None
+        or architect is not None
+        or asset_curator is not None
+        or spatial_planner is not None
+    )
 
     def _model() -> StructuredModel:
         nonlocal resolved_model
@@ -506,6 +551,34 @@ def build_design_conversation(
         if resolved_designer is None:
             resolved_designer = build_designer(_catalog())
         return resolved_designer
+
+    def _architect() -> Any:
+        nonlocal resolved_architect
+        if resolved_architect is None:
+            resolved_architect = LangChainArchitect(_chat_model())
+        return resolved_architect
+
+    def _asset_curator() -> Any:
+        nonlocal resolved_asset_curator
+        if resolved_asset_curator is None:
+            resolved_asset_curator = LangChainAssetCurator(_chat_model(), _catalog())
+        return resolved_asset_curator
+
+    def _spatial_planner() -> SpatialPlanner:
+        nonlocal resolved_spatial_planner
+        if resolved_spatial_planner is None:
+            resolved_spatial_planner = LangChainSpatialPlanner(_chat_model())
+        return resolved_spatial_planner
+
+    def _chat_model() -> Any:
+        nonlocal resolved_chat_model
+        if resolved_chat_model is not None:
+            return resolved_chat_model
+
+        from livinit_agent.model import build_chat_model
+
+        resolved_chat_model = build_chat_model()
+        return resolved_chat_model
 
     def prepare_turn(state: State) -> dict[str, Any]:
         development_chat_mode = False
@@ -650,12 +723,92 @@ def build_design_conversation(
             return {
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
+        if use_specialists:
+            return _attempt_specialist_move(state, baseline, room)
         return _run_with_one_repair(
             root_action="move_product_instances",
             failure_message="The move could not be validated after one repair.",
             user_message=state["message"],
             development_chat_mode=state.get("development_chat_mode", False),
             attempt=lambda repair: _attempt_move(state, baseline, room, repair=repair),
+        )
+
+    def _attempt_specialist_move(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+    ) -> dict[str, Any]:
+        message = state["message"].lower()
+        target_ids = {
+            entity_id
+            for entity_id, entity in baseline.entities.items()
+            if entity_id.lower() in message
+            or entity.asset_snapshot.name.lower() in message
+            or (
+                entity.asset_snapshot.category is not None
+                and entity.asset_snapshot.category.lower().replace("_", " ") in message
+            )
+        }
+        instances = [
+            ExistingProductInstanceFact(
+                entity_id=entity_id,
+                product_id=entity.asset_id,
+                width=entity.asset_snapshot.width,
+                depth=entity.asset_snapshot.depth,
+                height=entity.asset_snapshot.height,
+                position=entity.transform.position,
+                rotation=entity.transform.rotation,
+                scale=entity.transform.scale,
+            )
+            for entity_id, entity in baseline.entities.items()
+            if entity_id in target_ids
+        ]
+        if not instances:
+            return _completed(
+                state["message"],
+                Unsupported(
+                    message="The requested Product Instance could not be identified unambiguously."
+                ),
+                development_chat_mode=state.get("development_chat_mode", False),
+            )
+        if len(instances) > 1:
+            return _completed(
+                state["message"],
+                Unsupported(
+                    message=(
+                        "The move request matches multiple Product Instances; name one instance "
+                        "more specifically."
+                    )
+                ),
+                development_chat_mode=state.get("development_chat_mode", False),
+            )
+        request = MoveLayoutRequest(
+            run_id=uuid.uuid4().hex,
+            message=state["message"],
+            room=compact_room(room, baseline),
+            instances=instances,
+        )
+        try:
+            layout = _spatial_planner().move_products(request)
+            validate_move_layout_handoff(request, layout)
+            proposal = move_proposal_from_layout(layout)
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
+        except SpecialistLimitError:
+            return _specialist_run_failed("model_or_tool_limit")
+        except SpecialistError:
+            return _specialist_run_failed("spatial_planner_failed")
+        evaluated = _evaluate_move(state, baseline, room, proposal)
+        if isinstance(evaluated, dict):
+            return evaluated
+        return _completed(
+            state["message"],
+            CandidateFailed(
+                root_action="move_product_instances",
+                issues=evaluated.issues,
+                message="The move did not pass deterministic Validation.",
+            ),
+            development_chat_mode=state.get("development_chat_mode", False),
         )
 
     def _attempt_move(
@@ -779,6 +932,8 @@ def build_design_conversation(
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
         max_budget = _max_budget_usd(state)
+        if use_specialists:
+            return _attempt_specialist_new_design(state, baseline, room, max_budget)
         return _run_with_one_repair(
             root_action="new_design",
             failure_message="The new design could not be validated after one repair.",
@@ -787,6 +942,69 @@ def build_design_conversation(
             attempt=lambda repair: _attempt_new_design(
                 state, baseline, room, max_budget, repair=repair
             ),
+        )
+
+    def _attempt_specialist_new_design(
+        state: State,
+        baseline: StudioDesignDocument,
+        room: NormalizedRoom,
+        max_budget: Decimal | None,
+    ) -> dict[str, Any]:
+        run_id = uuid.uuid4().hex
+        try:
+            handoff = NewDesignHandoff(_architect(), _asset_curator(), _catalog()).run(
+                NewDesignHandoffRequest(
+                    run_id=run_id,
+                    message=state["message"],
+                    room_summary=room_summary(baseline),
+                    max_budget_usd=max_budget,
+                )
+            )
+            layout_request = NewLayoutRequest(
+                run_id=run_id,
+                plan=handoff.plan,
+                selection=handoff.selection,
+                products=selected_product_facts(handoff.selection, handoff.hydrated_snapshots),
+                room=compact_room(room, baseline),
+                max_budget_usd=max_budget,
+            )
+            layout = _spatial_planner().place_products(layout_request)
+            validate_new_layout_handoff(layout_request, layout)
+            proposal = new_design_proposal_from_layout(handoff.plan, handoff.selection, layout)
+        except ModelConfigError as exc:
+            return _model_config_failed(exc)
+        except CatalogTransportError:
+            return {
+                "result": RunFailed(
+                    code="catalog_unavailable",
+                    message="The product catalog could not be reached.",
+                ).model_dump(mode="json")
+            }
+        except SpecialistLimitError:
+            return _specialist_run_failed("model_or_tool_limit")
+        except SpecialistError:
+            return _specialist_run_failed("specialist_failed")
+        except ValueError:
+            return _specialist_run_failed("specialist_handoff_failed")
+        evaluated = _evaluate_new_design(
+            state,
+            baseline,
+            room,
+            proposal,
+            max_budget,
+            design_plan=handoff.plan,
+            product_selection=handoff.selection,
+        )
+        if isinstance(evaluated, dict):
+            return evaluated
+        return _completed(
+            state["message"],
+            CandidateFailed(
+                root_action="new_design",
+                issues=evaluated.issues,
+                message="The new design did not pass deterministic Validation.",
+            ),
+            development_chat_mode=state.get("development_chat_mode", False),
         )
 
     def _attempt_new_design(
@@ -821,6 +1039,9 @@ def build_design_conversation(
         room: NormalizedRoom,
         proposal: NewDesignProposal,
         max_budget: Decimal | None,
+        *,
+        design_plan: Any | None = None,
+        product_selection: Any | None = None,
     ) -> dict[str, Any] | Repairable:
         """Evaluate one new-Design Candidate.
 
@@ -829,7 +1050,15 @@ def build_design_conversation(
         None of these consume the one Designer repair.
         """
         try:
-            return _evaluate_new_design_core(state, baseline, room, proposal, max_budget)
+            return _evaluate_new_design_core(
+                state,
+                baseline,
+                room,
+                proposal,
+                max_budget,
+                design_plan=design_plan,
+                product_selection=product_selection,
+            )
         except CatalogTransportError:
             return {
                 "result": RunFailed(
@@ -848,6 +1077,9 @@ def build_design_conversation(
         room: NormalizedRoom,
         proposal: NewDesignProposal,
         max_budget: Decimal | None,
+        *,
+        design_plan: Any | None = None,
+        product_selection: Any | None = None,
     ) -> dict[str, Any] | Repairable:
         rejected_candidate: StudioDesignDocument | None = None
 
@@ -919,6 +1151,8 @@ def build_design_conversation(
             design=candidate,
             batch=batch,
             replay_verified=True,
+            design_plan=design_plan,
+            product_selection=product_selection,
             report=report,
             review=_review_not_applicable(),
             summary=CandidateSummary(

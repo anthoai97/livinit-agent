@@ -163,7 +163,7 @@ class AssetCurator(Protocol):
 _R = TypeVar("_R", bound=BaseModel)
 
 
-def _run_live_specialist(
+def run_live_specialist(
     *,
     model: BaseChatModel,
     skill_registry: RuntimeSkillRegistry,
@@ -218,7 +218,7 @@ class LangChainArchitect:
         self.latest_skill_trace: RuntimeSkillTrace | None = None
 
     def make_plan(self, request: NewDesignHandoffRequest) -> DesignPlan:
-        draft, trace = _run_live_specialist(
+        draft, trace = run_live_specialist(
             model=self._model,
             skill_registry=self._skill_registry,
             role="architect",
@@ -253,7 +253,7 @@ class LangChainArchitect:
         )
 
     def select_products(self, plan: DesignPlan, packet: CurationPacket) -> ProductSelection:
-        draft, trace = _run_live_specialist(
+        draft, trace = run_live_specialist(
             model=self._model,
             skill_registry=self._skill_registry,
             role="architect",
@@ -304,7 +304,7 @@ class LangChainAssetCurator:
 
     def curate(self, request: CurationRequest) -> CurationPacket:
         catalog_tools = _CurationCatalogTools(self._catalog, request)
-        draft, trace = _run_live_specialist(
+        draft, trace = run_live_specialist(
             model=self._model,
             skill_registry=self._skill_registry,
             role="asset_curator",
