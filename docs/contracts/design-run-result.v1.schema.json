@@ -952,6 +952,17 @@
           "title": "Result",
           "type": "string"
         },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "root_action": {
           "enum": [
             "new_design",

@@ -35,7 +35,13 @@ from pydantic import ValidationError
 from livinit_agent.catalog import CatalogTransportError, ProductCatalog, build_catalog
 from livinit_agent.classify import classify_request
 from livinit_agent.context import room_summary
-from livinit_agent.contracts.design import ArtifactProvenance, ReviewDecision
+from livinit_agent.contracts.design import (
+    ArtifactProvenance,
+    DesignPlan,
+    LayoutProposal,
+    ProductSelection,
+    ReviewDecision,
+)
 from livinit_agent.contracts.io import (
     Answer,
     CallerInput,
@@ -52,6 +58,12 @@ from livinit_agent.contracts.io import (
     ValidationIssue,
 )
 from livinit_agent.contracts.studio import StudioDesignDocument
+from livinit_agent.design_reviewer import (
+    DesignReviewer,
+    LangChainDesignReviewer,
+    review_request,
+    validate_review_decision,
+)
 from livinit_agent.designer import (
     AnswerRequest,
     Designer,
@@ -169,6 +181,7 @@ def _specialist_run_failed(code: str) -> dict[str, Any]:
     messages = {
         "model_or_tool_limit": "A specialist exceeded its model- or tool-call budget.",
         "spatial_planner_failed": "The Spatial Planner could not produce a layout proposal.",
+        "design_reviewer_failed": "The Design Reviewer could not produce a valid review decision.",
         "specialist_handoff_failed": "A specialist handoff failed its typed boundary checks.",
         "specialist_failed": "A specialist could not produce a valid design artifact.",
     }
@@ -518,6 +531,7 @@ def build_design_conversation(
     architect: Any | None = None,
     asset_curator: Any | None = None,
     spatial_planner: SpatialPlanner | None = None,
+    design_reviewer: DesignReviewer | None = None,
 ) -> StateGraph[State, Any, Any, Any]:
     """Build the Module's graph. Compile without a checkpointer for Agent Server."""
     resolved_model = model
@@ -526,6 +540,7 @@ def build_design_conversation(
     resolved_architect = architect
     resolved_asset_curator = asset_curator
     resolved_spatial_planner = spatial_planner
+    resolved_design_reviewer = design_reviewer
     resolved_chat_model: Any | None = None
     use_specialists = (
         designer is None
@@ -533,6 +548,7 @@ def build_design_conversation(
         or asset_curator is not None
         or spatial_planner is not None
     )
+    review_enabled = designer is None or design_reviewer is not None
 
     def _model() -> StructuredModel:
         nonlocal resolved_model
@@ -569,6 +585,12 @@ def build_design_conversation(
         if resolved_spatial_planner is None:
             resolved_spatial_planner = LangChainSpatialPlanner(_chat_model())
         return resolved_spatial_planner
+
+    def _design_reviewer() -> DesignReviewer:
+        nonlocal resolved_design_reviewer
+        if resolved_design_reviewer is None:
+            resolved_design_reviewer = LangChainDesignReviewer(_chat_model())
+        return resolved_design_reviewer
 
     def _chat_model() -> Any:
         nonlocal resolved_chat_model
@@ -994,6 +1016,7 @@ def build_design_conversation(
             max_budget,
             design_plan=handoff.plan,
             product_selection=handoff.selection,
+            layout=layout,
         )
         if isinstance(evaluated, dict):
             return evaluated
@@ -1042,6 +1065,7 @@ def build_design_conversation(
         *,
         design_plan: Any | None = None,
         product_selection: Any | None = None,
+        layout: LayoutProposal | None = None,
     ) -> dict[str, Any] | Repairable:
         """Evaluate one new-Design Candidate.
 
@@ -1058,6 +1082,7 @@ def build_design_conversation(
                 max_budget,
                 design_plan=design_plan,
                 product_selection=product_selection,
+                layout=layout,
             )
         except CatalogTransportError:
             return {
@@ -1080,6 +1105,7 @@ def build_design_conversation(
         *,
         design_plan: Any | None = None,
         product_selection: Any | None = None,
+        layout: LayoutProposal | None = None,
     ) -> dict[str, Any] | Repairable:
         rejected_candidate: StudioDesignDocument | None = None
 
@@ -1145,6 +1171,45 @@ def build_design_conversation(
             base_revision=state["baseline_revision"],
             operations=operations,
         )
+        review = _review_not_applicable()
+        if (
+            review_enabled
+            and isinstance(design_plan, DesignPlan)
+            and isinstance(product_selection, ProductSelection)
+            and layout is not None
+        ):
+            try:
+                request = review_request(
+                    run_id=design_plan.provenance.run_id,
+                    plan=design_plan,
+                    selection=product_selection,
+                    layout=layout,
+                    candidate=candidate,
+                )
+                review = _design_reviewer().review(request)
+                validate_review_decision(request, review)
+            except ModelConfigError as exc:
+                return _model_config_failed(exc)
+            except SpecialistLimitError:
+                return _specialist_run_failed("model_or_tool_limit")
+            except Exception:
+                return _specialist_run_failed("design_reviewer_failed")
+            if review.outcome == "repair_required":
+                # #20 adds targeted routing. Until then, a reviewer can supply a
+                # typed repair decision but cannot make an unvalidated Candidate pass.
+                return _completed(
+                    state["message"],
+                    CandidateFailed(
+                        root_action="new_design",
+                        issues=[],
+                        review=review,
+                        message=(
+                            "Design Review requested a targeted repair before this design can "
+                            "be used."
+                        ),
+                    ),
+                    development_chat_mode=state.get("development_chat_mode", False),
+                )
         result = ValidatedCandidate(
             root_action="new_design",
             base_revision=state["baseline_revision"],
@@ -1154,7 +1219,7 @@ def build_design_conversation(
             design_plan=design_plan,
             product_selection=product_selection,
             report=report,
-            review=_review_not_applicable(),
+            review=review,
             summary=CandidateSummary(
                 text=f"Created a design with {len(candidate.entities)} product instance(s)."
             ),

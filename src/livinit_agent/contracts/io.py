@@ -189,6 +189,7 @@ class CandidateFailed(FallbackResultModel):
     result: Literal["candidate_failed"] = "candidate_failed"
     root_action: RootAction
     issues: list[ValidationIssue] = Field(default_factory=list)
+    review: ReviewDecision | None = None
     message: str
 
 
