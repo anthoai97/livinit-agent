@@ -26,6 +26,13 @@ from pydantic import BaseModel, Field
 
 from livinit_agent.catalog import ProductCatalog
 from livinit_agent.contracts.studio import Vec3
+from livinit_agent.runtime_skills import (
+    RuntimeSkillRegistry,
+    RuntimeSkillTrace,
+    SkillAdvertisementMiddleware,
+    SpecialistRole,
+    build_runtime_skill_registry,
+)
 
 MODEL_RUN_LIMIT = 3
 TOOL_RUN_LIMIT = 6
@@ -346,26 +353,47 @@ def build_product_tools(catalog: ProductCatalog) -> list[Any]:
 class LangChainDesigner:
     """Runtime Designer backed by one LangChain ``create_agent`` per task."""
 
-    def __init__(self, model: BaseChatModel, catalog: ProductCatalog) -> None:
+    def __init__(
+        self,
+        model: BaseChatModel,
+        catalog: ProductCatalog,
+        skill_registry: RuntimeSkillRegistry | None = None,
+    ) -> None:
         self._model = model
         self._product_tools = build_product_tools(catalog)
+        self._skill_registry = skill_registry or build_runtime_skill_registry()
+        self._latest_skill_trace: RuntimeSkillTrace | None = None
+
+    @property
+    def latest_skill_trace(self) -> RuntimeSkillTrace | None:
+        """The loaded Skill evidence for the most recent specialist invocation.
+
+        Future specialist orchestration copies this into Design Artifact provenance
+        or runtime traces; this Designer does not persist it across invocations.
+        """
+        return self._latest_skill_trace
 
     def _run(
         self,
+        role: SpecialistRole,
         system_prompt: str,
         response_format: type[_R],
         prompt_text: str,
         *,
         tools: list[Any] | None = None,
     ) -> _R:
+        loader = self._skill_registry.loader_for(role)
         # list[Any] accommodates LangChain's invariant middleware generics.
         middleware: list[Any] = [
+            SkillAdvertisementMiddleware(loader),
             ModelCallLimitMiddleware(run_limit=MODEL_RUN_LIMIT, exit_behavior="error"),
             ToolCallLimitMiddleware(run_limit=TOOL_RUN_LIMIT, exit_behavior="error"),
         ]
         agent = create_agent(
             model=self._model,
-            tools=tools or [],
+            # The loader is an always-authorized, role-bound Tool. Loading guidance
+            # changes only model context; it never adds catalog or spatial permissions.
+            tools=[*(tools or []), loader.tool()],
             system_prompt=system_prompt,
             response_format=response_format,
             middleware=middleware,
@@ -376,6 +404,11 @@ class LangChainDesigner:
             raise DesignerLimitError(str(exc)) from exc
         except Exception as exc:  # provider, invocation, or structured-output failure
             raise DesignerError(f"The designer invocation failed: {exc}") from exc
+        finally:
+            self._latest_skill_trace = RuntimeSkillTrace(
+                role=role,
+                loaded_skills=loader.loaded_skills,
+            )
 
         structured = result.get("structured_response")
         if not isinstance(structured, response_format):
@@ -383,13 +416,24 @@ class LangChainDesigner:
         return structured
 
     def answer(self, request: AnswerRequest) -> DesignAnswer:
-        return self._run(_ANSWER_SYSTEM_PROMPT, DesignAnswer, _render_answer_prompt(request))
+        return self._run(
+            "architect",
+            _ANSWER_SYSTEM_PROMPT,
+            DesignAnswer,
+            _render_answer_prompt(request),
+        )
 
     def propose_move(self, request: MoveRequest) -> MoveProposal:
-        return self._run(_MOVE_SYSTEM_PROMPT, MoveProposal, _render_move_prompt(request))
+        return self._run(
+            "spatial_planner",
+            _MOVE_SYSTEM_PROMPT,
+            MoveProposal,
+            _render_move_prompt(request),
+        )
 
     def propose_new_design(self, request: NewDesignRequest) -> NewDesignProposal:
         return self._run(
+            "architect",
             _NEW_DESIGN_SYSTEM_PROMPT,
             NewDesignProposal,
             _render_new_design_prompt(request),
