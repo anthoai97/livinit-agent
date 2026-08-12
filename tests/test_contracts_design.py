@@ -134,6 +134,7 @@ def _validated_candidate() -> ValidatedCandidate:
             candidates=[
                 CurationCandidate(
                     candidate_id="candidate-sofa",
+                    requested_role="sofa",
                     product_id="p-sofa",
                     rank=1,
                     rationale="Meets the compact seating requirement.",

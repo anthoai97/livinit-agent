@@ -1306,6 +1306,13 @@
         "provenance": {
           "$ref": "#/$defs/ArtifactProvenance"
         },
+        "requested_product_roles": {
+          "items": {
+            "$ref": "#/$defs/RequestedProductRole"
+          },
+          "title": "Requested Product Roles",
+          "type": "array"
+        },
         "requirements": {
           "items": {
             "$ref": "#/$defs/DesignRequirement"
@@ -1805,6 +1812,37 @@
         "operations"
       ],
       "title": "ProposedOperationBatch",
+      "type": "object"
+    },
+    "RequestedProductRole": {
+      "additionalProperties": false,
+      "description": "An Architect-owned Product role and quantity needed to satisfy requirements.",
+      "properties": {
+        "quantity": {
+          "minimum": 1,
+          "title": "Quantity",
+          "type": "integer"
+        },
+        "requirement_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Requirement Ids",
+          "type": "array"
+        },
+        "role": {
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "quantity",
+        "requirement_ids"
+      ],
+      "title": "RequestedProductRole",
       "type": "object"
     },
     "ReviewDecision": {

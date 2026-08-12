@@ -94,6 +94,14 @@ class DesignDirection(ContractModel):
     priorities: list[str] = Field(default_factory=list)
 
 
+class RequestedProductRole(ContractModel):
+    """An Architect-owned Product role and quantity needed to satisfy requirements."""
+
+    role: str = Field(min_length=1)
+    quantity: int = Field(ge=1)
+    requirement_ids: list[str] = Field(min_length=1)
+
+
 class DesignPlan(DesignArtifact):
     """Architect-owned direction, requirements, assumptions, and trade-offs.
 
@@ -103,6 +111,7 @@ class DesignPlan(DesignArtifact):
 
     direction: DesignDirection
     requirements: list[DesignRequirement] = Field(default_factory=list)
+    requested_product_roles: list[RequestedProductRole] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
     allowed_preference_trade_offs: list[str] = Field(default_factory=list)
 
@@ -113,6 +122,15 @@ class DesignPlan(DesignArtifact):
         ids = [requirement.id for requirement in self.requirements]
         if len(ids) != len(set(ids)):
             raise ValueError("Design Plan requirement ids must be unique.")
+        requirement_ids = set(ids)
+        roles = [role.role for role in self.requested_product_roles]
+        if len(roles) != len(set(roles)):
+            raise ValueError("Design Plan requested Product roles must be unique.")
+        if any(
+            not set(role.requirement_ids).issubset(requirement_ids)
+            for role in self.requested_product_roles
+        ):
+            raise ValueError("Requested Product roles must reference Design Plan requirements.")
         return self
 
 
@@ -124,6 +142,7 @@ class CurationCandidate(ContractModel):
     """
 
     candidate_id: str = Field(min_length=1)
+    requested_role: str = Field(min_length=1)
     product_id: str = Field(min_length=1)
     rank: int = Field(ge=1)
     rationale: str = Field(min_length=1)
