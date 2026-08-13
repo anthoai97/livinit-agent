@@ -162,6 +162,11 @@ def call_with_timeout(
     future = executor.submit(context.run, call)
     try:
         return future.result(timeout=allowed)
+    except RuntimeLimitExceeded:
+        # ``RuntimeLimitExceeded`` deliberately derives from ``TimeoutError``.  Do
+        # not mistake a bounded inner Tool/catalog stage for this outer call timing
+        # out, or callers lose the stage needed for a safe terminal response.
+        raise
     except FutureTimeoutError as exc:
         raise RuntimeLimitExceeded(stage, allowed) from exc
     finally:

@@ -9,6 +9,7 @@ import pytest
 
 from livinit_agent.catalog import CatalogRecord, InMemoryCatalog
 from livinit_agent.classify import Classification
+from livinit_agent.contracts.design import LoadedSkill
 from livinit_agent.designer import DesignAnswer, NewDesignProposal, Placement, SelectedProduct
 from livinit_agent.graph import build_design_conversation
 from livinit_agent.runtime_limits import (
@@ -24,6 +25,7 @@ from livinit_agent.runtime_limits import (
     finish_turn_budget,
     start_turn_budget,
 )
+from livinit_agent.runtime_skills import RuntimeSkillTrace
 from livinit_agent.tracing import emit_trace
 
 from .factories import studio_document
@@ -102,6 +104,16 @@ def test_runtime_limit_override_and_timeout_are_safe(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(RuntimeLimitExceeded, match="model"):
         call_with_timeout(lambda: time.sleep(0.1), stage="model", timeout_seconds=0.01)
+
+
+def test_nested_timeout_preserves_the_inner_stage() -> None:
+    def bounded_tool() -> None:
+        call_with_timeout(lambda: time.sleep(0.1), stage="tool", timeout_seconds=0.01)
+
+    with pytest.raises(RuntimeLimitExceeded) as raised:
+        call_with_timeout(bounded_tool, stage="model", timeout_seconds=0.1)
+
+    assert raised.value.stage == "tool"
 
 
 def test_turn_budget_crosses_graph_node_contexts_and_expires_safely() -> None:
@@ -184,6 +196,95 @@ def test_direct_catalog_timeout_returns_a_safe_stage_specific_failure(
 
     assert result["result"] == "run_failed"
     assert result["code"] == "catalog_timeout"
+
+
+def test_design_question_traces_runtime_skill_loads() -> None:
+    class SkillTracingDesigner(ScriptedDesigner):
+        latest_skill_trace = RuntimeSkillTrace(
+            role="architect",
+            loaded_skills=(LoadedSkill(name="design-planning", digest="digest-1"),),
+        )
+
+    module = build_design_conversation(
+        model=ScriptedStructuredModel([Classification(action="design_question")]),
+        designer=SkillTracingDesigner(answer=DesignAnswer(answer="ok", evidence=[])),
+    ).compile()
+
+    events = _custom_events(
+        cast(
+            list[dict[str, Any]],
+            list(
+                module.stream(
+                    {
+                        "message": "How large is the room?",
+                        "baseline": studio_document(),
+                        "baseline_revision": 1,
+                    },
+                    stream_mode="custom",
+                    version="v2",
+                )
+            ),
+        )
+    )
+
+    skill_event = next(event for event in events if event["event"] == "skill_loaded")
+    assert skill_event["specialist"] == "architect"
+    assert skill_event["loaded_skills"] == [{"name": "design-planning", "digest": "digest-1"}]
+
+
+def test_specialist_timeout_traces_a_retryable_failed_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livinit_agent.specialists import CurationRequest, NewDesignHandoffRequest
+
+    monkeypatch.setenv("LIVINIT_MODEL_TIMEOUT_SECONDS", "0.01")
+
+    class SlowArchitect:
+        def make_plan(self, request: NewDesignHandoffRequest) -> Any:
+            time.sleep(0.02)
+            raise AssertionError("The bounded invocation should have returned already.")
+
+        def select_products(self, plan: Any, packet: Any) -> Any:
+            raise AssertionError("not reached")
+
+    class Curator:
+        def curate(self, request: CurationRequest) -> Any:
+            raise AssertionError("not reached")
+
+    module = build_design_conversation(
+        model=ScriptedStructuredModel([Classification(action="new_design")]),
+        designer=ScriptedDesigner(),
+        architect=SlowArchitect(),
+        asset_curator=Curator(),
+        catalog=InMemoryCatalog([]),
+    ).compile()
+
+    events = _custom_events(
+        cast(
+            list[dict[str, Any]],
+            list(
+                module.stream(
+                    {
+                        "message": "Design a sofa room.",
+                        "baseline": studio_document(),
+                        "baseline_revision": 1,
+                    },
+                    stream_mode="custom",
+                    version="v2",
+                )
+            ),
+        )
+    )
+
+    failed = next(
+        event
+        for event in events
+        if event["event"] == "specialist_completed"
+        and event["specialist"] == "architect"
+        and event["result"] == "failed"
+    )
+    assert failed["failure_code"] == "model_timeout"
+    assert failed["retryable"] is True
 
 
 def test_repair_trace_names_the_retained_and_invalidated_artifacts() -> None:
@@ -342,6 +443,8 @@ def test_repair_trace_names_the_retained_and_invalidated_artifacts() -> None:
     )
 
     assert any(event["event"] == "repair_routed" for event in events)
-    assert any(event["event"] == "artifact_invalidated" for event in events)
+    invalidated = next(event for event in events if event["event"] == "artifact_invalidated")
+    assert invalidated["artifact_ids"] == ["packet-1", "selection"]
+    assert invalidated["consumed_artifact_ids"]
     retained = next(event for event in events if event["event"] == "artifact_retained")
     assert retained["artifact_ids"] == ["plan"]
