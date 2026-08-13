@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import suppress
 from threading import Lock
 from typing import Any, Literal
@@ -40,7 +41,7 @@ TraceEventName = Literal[
 ]
 
 _TRACE_FULL_PAYLOADS_ENV = "LIVINIT_TRACE_FULL_PAYLOADS"
-_ACTIVE_TRACE_TURNS: dict[str, str] = {}
+_ACTIVE_TRACE_TURNS: dict[str, tuple[str, float]] = {}
 _ACTIVE_TRACE_TURNS_LOCK = Lock()
 
 
@@ -53,19 +54,34 @@ def start_trace_turn(turn_key: str, *, turn_id: str | None = None) -> str:
     """
     turn_id = turn_id or uuid4().hex
     with _ACTIVE_TRACE_TURNS_LOCK:
-        _ACTIVE_TRACE_TURNS[turn_key] = turn_id
+        now = time.monotonic()
+        _ACTIVE_TRACE_TURNS[turn_key] = (turn_id, now)
+        _discard_stale_trace_turns_locked(now)
     return turn_id
 
 
 def trace_turn_id(turn_key: str) -> str | None:
     """Return the active invocation's opaque trace id, if tracing was started."""
     with _ACTIVE_TRACE_TURNS_LOCK:
-        return _ACTIVE_TRACE_TURNS.get(turn_key)
+        record = _ACTIVE_TRACE_TURNS.get(turn_key)
+    return record[0] if record is not None else None
 
 
 def finish_trace_turn(turn_key: str) -> None:
     """Forget an invocation-local trace id at its terminal boundary."""
     with _ACTIVE_TRACE_TURNS_LOCK:
+        _ACTIVE_TRACE_TURNS.pop(turn_key, None)
+
+
+def _discard_stale_trace_turns_locked(now: float) -> None:
+    """Bound cleanup if an interrupted graph never reaches its terminal node."""
+    stale_after_seconds = 300.0
+    stale = [
+        turn_key
+        for turn_key, (_, started_at) in _ACTIVE_TRACE_TURNS.items()
+        if now - started_at >= stale_after_seconds
+    ]
+    for turn_key in stale:
         _ACTIVE_TRACE_TURNS.pop(turn_key, None)
 
 

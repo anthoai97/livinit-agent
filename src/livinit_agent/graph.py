@@ -605,6 +605,13 @@ def build_design_conversation(
             configurable = get_config().get("configurable", {})
         except RuntimeError:
             return "direct"
+        runtime = configurable.get("__pregel_runtime")
+        control = getattr(runtime, "control", None)
+        if control is not None:
+            # LangGraph replaces the Runtime wrapper for each node but keeps the
+            # RunControl object for one invocation. Its process-local identity keeps
+            # overlapping no-thread-id runs separate without checkpointing metadata.
+            return f"control:{id(control)}"
         thread_id = configurable.get("thread_id")
         if isinstance(thread_id, str) and thread_id:
             return f"thread:{thread_id}"
