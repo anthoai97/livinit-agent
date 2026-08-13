@@ -41,6 +41,7 @@ from livinit_agent.runtime_limits import (
     RuntimeLimitExceeded,
     RuntimeLimits,
     ToolTimeoutMiddleware,
+    call_catalog,
     call_with_timeout,
 )
 from livinit_agent.runtime_skills import (
@@ -242,8 +243,8 @@ def run_live_specialist(
         raise
     except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
         raise SpecialistLimitError(str(exc)) from exc
-    except RuntimeLimitExceeded as exc:
-        raise SpecialistLimitError(str(exc)) from exc
+    except RuntimeLimitExceeded:
+        raise
     except Exception as exc:
         raise SpecialistError(f"The {role} invocation failed: {exc}") from exc
     finally:
@@ -428,7 +429,9 @@ class CatalogAssetCurator:
         candidates: list[CurationCandidate] = []
         for role in request.roles:
             query = role.role.replace("_", " ")
-            products = self._catalog.search(query, max_price_usd=request.max_budget_usd)
+            products = _search_catalog(
+                self._catalog, query, max_budget_usd=request.max_budget_usd
+            )
             candidates.extend(
                 CurationCandidate(
                     candidate_id=f"{role.role}:{rank}:{product.product_id}",
@@ -458,6 +461,16 @@ def _compact_evidence(product: CatalogProduct) -> str:
     return f"{product.name} ({product.product_id}){category}"
 
 
+def _search_catalog(
+    catalog: ProductCatalog,
+    query: str,
+    *,
+    max_budget_usd: Decimal | None,
+) -> list[CatalogProduct]:
+    """Bound one deterministic curation search through the catalog seam."""
+    return call_catalog(lambda: catalog.search(query, max_price_usd=max_budget_usd))
+
+
 class _CurationCatalogTools:
     """The curator's request-scoped catalog authorization and discovery record.
 
@@ -484,8 +497,10 @@ class _CurationCatalogTools:
             if requested_role not in self._roles or requested_role in self._searched_roles:
                 return []
             self._searched_roles.add(requested_role)
-            products = self._catalog.search(
-                requested_role.replace("_", " "), max_price_usd=self._max_budget_usd
+            products = call_catalog(
+                lambda: self._catalog.search(
+                    requested_role.replace("_", " "), max_price_usd=self._max_budget_usd
+                )
             )
             self._product_ids_by_role[requested_role] = {
                 product.product_id for product in products
@@ -497,7 +512,7 @@ class _CurationCatalogTools:
             """Fetch compact facts for an identity returned by this curation search."""
             if not any(product_id in ids for ids in self._product_ids_by_role.values()):
                 return None
-            product = self._catalog.get_details(product_id)
+            product = call_catalog(lambda: self._catalog.get_details(product_id))
             return product.model_dump(mode="json") if product is not None else None
 
         return [search_products, get_product_details]
@@ -539,7 +554,9 @@ class NewDesignHandoff:
                 owner="architect",
                 invalidated_artifact_type="design_plan",
             )
-        plan = self._architect.make_plan(request)
+        plan = self._with_one_technical_retry(
+            lambda: self._architect.make_plan(request), stage="model"
+        )
         self._validate_plan_lineage(request, plan)
         return plan
 
@@ -558,19 +575,24 @@ class NewDesignHandoff:
             max_budget_usd=request.max_budget_usd,
             repair=repair,
         )
-        packet = self._with_one_technical_retry(lambda: self._curator.curate(curation_request))
+        packet = self._with_one_technical_retry(
+            lambda: self._curator.curate(curation_request), stage="model"
+        )
         self._validate_packet_lineage(plan, packet)
         if not packet.candidates:
             raise HandoffError(
                 "The Asset Curator returned no candidates for the requested Product roles."
         )
-        selection = self._architect.select_products(plan, packet)
+        selection = self._with_one_technical_retry(
+            lambda: self._architect.select_products(plan, packet), stage="model"
+        )
         self._validate_selection_lineage(plan, packet, selection)
         self._validate_selection(plan, packet, selection)
         hydration = self._with_one_technical_retry(
             lambda: hydrate_selected(
                 self._catalog, (choice.product_id for choice in selection.selections)
-            )
+            ),
+            stage="tool",
         )
         if hydration.issues:
             details = "; ".join(issue.explanation for issue in hydration.issues)
@@ -602,7 +624,8 @@ class NewDesignHandoff:
         hydration = self._with_one_technical_retry(
             lambda: hydrate_selected(
                 self._catalog, (choice.product_id for choice in selection.selections)
-            )
+            ),
+            stage="tool",
         )
         if hydration.issues:
             details = "; ".join(issue.explanation for issue in hydration.issues)
@@ -663,11 +686,24 @@ class NewDesignHandoff:
             )
 
     @staticmethod
-    def _with_one_technical_retry(call: Callable[[], _T]) -> _T:
+    def _with_one_technical_retry(call: Callable[[], _T], *, stage: str) -> _T:
+        timeout_seconds = (
+            RuntimeLimits.from_environment().model_timeout_seconds
+            if stage == "model"
+            else RuntimeLimits.from_environment().tool_timeout_seconds
+        )
+
+        def bounded_call() -> _T:
+            return call_with_timeout(call, stage=stage, timeout_seconds=timeout_seconds)
+
         try:
-            return call()
+            return bounded_call()
         except CatalogTransportError:
-            return call()
+            return bounded_call()
+        except RuntimeLimitExceeded as exc:
+            if stage == "tool":
+                return bounded_call()
+            raise exc
 
     @staticmethod
     def _validate_selection(

@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any, TypeVar
 
 from langchain.agents.middleware import AgentMiddleware
@@ -66,15 +67,42 @@ class _TurnBudget:
 
 
 _TURN_BUDGET: ContextVar[_TurnBudget | None] = ContextVar("livinit_turn_budget", default=None)
+_ACTIVE_TURN_BUDGETS: dict[str, _TurnBudget] = {}
+_ACTIVE_TURN_BUDGETS_LOCK = Lock()
 
 
-def start_turn_budget(limits: RuntimeLimits | None = None) -> None:
-    """Start the current invocation's wall-clock budget in its execution context."""
+def start_turn_budget(turn_id: str = "direct", limits: RuntimeLimits | None = None) -> None:
+    """Start one invocation's wall-clock budget without writing graph State.
+
+    Synchronous LangGraph nodes execute in separate Python contexts, so a ContextVar
+    alone cannot carry a deadline from ``prepare_turn`` to later nodes. The bounded,
+    process-local ledger is keyed by the invocation's redacted correlation id; every
+    graph-node entry activates that same budget and the terminal node removes it.
+    """
     effective = limits or RuntimeLimits.from_environment()
     started_at = time.monotonic()
-    _TURN_BUDGET.set(
-        _TurnBudget(started_at=started_at, deadline=started_at + effective.turn_timeout_seconds)
+    budget = _TurnBudget(
+        started_at=started_at,
+        deadline=started_at + effective.turn_timeout_seconds,
     )
+    with _ACTIVE_TURN_BUDGETS_LOCK:
+        _ACTIVE_TURN_BUDGETS[turn_id] = budget
+        _discard_expired_turns_locked(started_at)
+    _TURN_BUDGET.set(budget)
+
+
+def activate_turn_budget(turn_id: str) -> None:
+    """Make a previously started invocation budget available in this graph node."""
+    with _ACTIVE_TURN_BUDGETS_LOCK:
+        budget = _ACTIVE_TURN_BUDGETS.get(turn_id)
+    _TURN_BUDGET.set(budget)
+
+
+def finish_turn_budget(turn_id: str) -> None:
+    """Forget an invocation budget after its terminal result has been emitted."""
+    with _ACTIVE_TURN_BUDGETS_LOCK:
+        _ACTIVE_TURN_BUDGETS.pop(turn_id, None)
+    _TURN_BUDGET.set(None)
 
 
 def elapsed_turn_ms() -> int:
@@ -98,6 +126,20 @@ def ensure_turn_budget() -> None:
         raise RuntimeTurnTimeoutError("turn", 0.0)
 
 
+def call_catalog(call: Callable[[], _T]) -> _T:
+    """Bound one direct catalog seam operation as a Tool stage.
+
+    Catalog work can be invoked from deterministic hydration as well as through a
+    LangChain Tool. Keeping this helper at the seam makes both paths obey the same
+    per-call and total-turn limits.
+    """
+    return call_with_timeout(
+        call,
+        stage="tool",
+        timeout_seconds=RuntimeLimits.from_environment().tool_timeout_seconds,
+    )
+
+
 def call_with_timeout(
     call: Callable[[], _T],
     *,
@@ -113,7 +155,7 @@ def call_with_timeout(
     remaining = remaining_turn_seconds()
     allowed = timeout_seconds if remaining is None else min(timeout_seconds, remaining)
     if allowed <= 0:
-        raise RuntimeLimitExceeded("turn", 0.0)
+        raise RuntimeTurnTimeoutError("turn", 0.0)
 
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="livinit-bounded")
     context = copy_context()
@@ -153,3 +195,12 @@ def _seconds(name: str, default: float) -> float:
     if value <= 0 or value == float("inf") or value != value:
         raise RuntimeLimitConfigurationError(f"{name} must be a positive finite number of seconds")
     return value
+
+
+def _discard_expired_turns_locked(now: float) -> None:
+    """Bound ledger growth when an interrupted synchronous invocation never terminates."""
+    expired = [
+        turn_id for turn_id, budget in _ACTIVE_TURN_BUDGETS.items() if budget.deadline <= now
+    ]
+    for turn_id in expired:
+        _ACTIVE_TURN_BUDGETS.pop(turn_id, None)

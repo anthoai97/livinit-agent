@@ -30,6 +30,7 @@ from livinit_agent.runtime_limits import (
     RuntimeLimitExceeded,
     RuntimeLimits,
     ToolTimeoutMiddleware,
+    call_catalog,
     call_with_timeout,
 )
 from livinit_agent.runtime_skills import (
@@ -342,15 +343,17 @@ def build_product_tools(catalog: ProductCatalog) -> list[Any]:
         maximum width and depth in metres.
         """
         price = Decimal(str(max_price_usd)) if max_price_usd is not None else None
-        results = catalog.search(
-            query, max_price_usd=price, max_width=max_width, max_depth=max_depth
+        results = call_catalog(
+            lambda: catalog.search(
+                query, max_price_usd=price, max_width=max_width, max_depth=max_depth
+            )
         )
         return [product.model_dump(mode="json") for product in results]
 
     @tool
     def get_product_details(product_id: str) -> dict[str, Any] | None:
         """Fetch compact facts for one product id returned by search_products."""
-        product = catalog.get_details(product_id)
+        product = call_catalog(lambda: catalog.get_details(product_id))
         return product.model_dump(mode="json") if product is not None else None
 
     return [search_products, get_product_details]
@@ -411,8 +414,8 @@ class LangChainDesigner:
                 stage="model",
                 timeout_seconds=RuntimeLimits.from_environment().model_timeout_seconds,
             )
-        except RuntimeLimitExceeded as exc:
-            raise DesignerLimitError(str(exc)) from exc
+        except RuntimeLimitExceeded:
+            raise
         except (ModelCallLimitExceededError, ToolCallLimitExceededError) as exc:
             raise DesignerLimitError(str(exc)) from exc
         except Exception as exc:  # provider, invocation, or structured-output failure

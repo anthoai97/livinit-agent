@@ -9,7 +9,7 @@ import pytest
 
 from livinit_agent.catalog import CatalogRecord, InMemoryCatalog
 from livinit_agent.classify import Classification
-from livinit_agent.designer import DesignAnswer
+from livinit_agent.designer import DesignAnswer, NewDesignProposal, Placement, SelectedProduct
 from livinit_agent.graph import build_design_conversation
 from livinit_agent.runtime_limits import (
     MODEL_TIMEOUT_SECONDS,
@@ -17,7 +17,12 @@ from livinit_agent.runtime_limits import (
     TURN_TIMEOUT_SECONDS,
     RuntimeLimitExceeded,
     RuntimeLimits,
+    RuntimeTurnTimeoutError,
+    activate_turn_budget,
     call_with_timeout,
+    ensure_turn_budget,
+    finish_turn_budget,
+    start_turn_budget,
 )
 from livinit_agent.tracing import emit_trace
 
@@ -97,6 +102,88 @@ def test_runtime_limit_override_and_timeout_are_safe(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(RuntimeLimitExceeded, match="model"):
         call_with_timeout(lambda: time.sleep(0.1), stage="model", timeout_seconds=0.01)
+
+
+def test_turn_budget_crosses_graph_node_contexts_and_expires_safely() -> None:
+    start_turn_budget("turn-timeout", RuntimeLimits(turn_timeout_seconds=0.01))
+    try:
+        time.sleep(0.02)
+        activate_turn_budget("turn-timeout")
+        with pytest.raises(RuntimeTurnTimeoutError):
+            ensure_turn_budget()
+    finally:
+        finish_turn_budget("turn-timeout")
+
+
+def test_expired_total_turn_returns_a_safe_terminal_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVINIT_TURN_TIMEOUT_SECONDS", "0.01")
+
+    class SlowModel(ScriptedStructuredModel):
+        def parse(self, *args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.02)
+            return super().parse(*args, **kwargs)
+
+    module = build_design_conversation(
+        model=SlowModel([Classification(action="design_question")]),
+        designer=ScriptedDesigner(answer=DesignAnswer(answer="ok", evidence=[])),
+    ).compile()
+
+    result = module.invoke(
+        {"message": "How large is the room?", "baseline": studio_document(), "baseline_revision": 1}
+    )["result"]
+
+    assert result["result"] == "run_failed"
+    assert result["code"] == "turn_timeout"
+
+
+def test_direct_catalog_timeout_returns_a_safe_stage_specific_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIVINIT_TOOL_TIMEOUT_SECONDS", "0.01")
+
+    class SlowCatalog(InMemoryCatalog):
+        def hydrate(self, product_id: str) -> Any:
+            time.sleep(0.02)
+            return super().hydrate(product_id)
+
+    module = build_design_conversation(
+        model=ScriptedStructuredModel([Classification(action="new_design")]),
+        designer=ScriptedDesigner(
+            new_design=NewDesignProposal(
+                design_direction="Warm room.",
+                selections=[
+                    SelectedProduct(
+                        product_id="p-sofa",
+                        quantity=1,
+                        purpose="Seating.",
+                        placements=[Placement(position=(2.0, 1.5, 0.0))],
+                    )
+                ],
+            )
+        ),
+        catalog=SlowCatalog(
+            [
+                CatalogRecord(
+                    product_id="p-sofa",
+                    name="Sofa",
+                    model_ref="model://sofa",
+                    width=2.0,
+                    depth=0.9,
+                    height=0.8,
+                    category="sofa",
+                )
+            ]
+        ),
+    ).compile()
+
+    result = module.invoke(
+        {"message": "Design a sofa room.", "baseline": studio_document(), "baseline_revision": 1}
+    )["result"]
+
+    assert result["result"] == "run_failed"
+    assert result["code"] == "catalog_timeout"
 
 
 def test_repair_trace_names_the_retained_and_invalidated_artifacts() -> None:

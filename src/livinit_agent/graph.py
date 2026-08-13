@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, TypedDict
 
+from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
@@ -107,6 +108,10 @@ from livinit_agent.repair_routing import (
 from livinit_agent.runtime_limits import (
     RuntimeLimitConfigurationError,
     RuntimeLimitExceeded,
+    RuntimeTurnTimeoutError,
+    activate_turn_budget,
+    ensure_turn_budget,
+    finish_turn_budget,
     start_turn_budget,
 )
 from livinit_agent.spatial_planner import (
@@ -131,7 +136,13 @@ from livinit_agent.specialists import (
     SpecialistError,
     SpecialistLimitError,
 )
-from livinit_agent.tracing import TraceEventName, emit_trace
+from livinit_agent.tracing import (
+    TraceEventName,
+    emit_trace,
+    finish_trace_turn,
+    start_trace_turn,
+    trace_turn_id,
+)
 
 # Bound on the earlier user-visible messages projected into model-visible context.
 MAX_HISTORY_MESSAGES = 10
@@ -442,7 +453,6 @@ class State(TypedDict, total=False):
     baseline_revision: int
     max_budget_usd: Any
     decision_response: dict[str, str] | None
-    turn_id: str
     # Application-owned thread State, checkpointed for user-visible continuity: the
     # user-visible messages and the last observed baseline revision + canonical digest.
     # Deterministic reducers/writes only; no model writes here, and no duplicate
@@ -523,8 +533,8 @@ def build_design_conversation(
         details: dict[str, str | int | float | bool] | None = None,
     ) -> None:
         """Emit redacted, custom-stream-only progress without adding trace State."""
-        turn_id = state.get("turn_id")
-        if not isinstance(turn_id, str):
+        turn_id = trace_turn_id(_turn_key())
+        if turn_id is None:
             return
         emit_trace(
             event,
@@ -589,6 +599,72 @@ def build_design_conversation(
             retryable=False if failure_code is not None else None,
         )
 
+    def _turn_key() -> str:
+        """Identify the active invocation without adding tracing data to State."""
+        try:
+            configurable = get_config().get("configurable", {})
+        except RuntimeError:
+            return "direct"
+        thread_id = configurable.get("thread_id")
+        if isinstance(thread_id, str) and thread_id:
+            return f"thread:{thread_id}"
+        return "direct"
+
+    def _current_turn_id() -> str:
+        turn_id = trace_turn_id(_turn_key())
+        if turn_id is None:
+            raise RuntimeError("The Design Conversation trace turn was not initialized.")
+        return turn_id
+
+    def _turn_timeout_result(state: State) -> dict[str, Any]:
+        return {
+            "result": RunFailed(
+                code="turn_timeout",
+                message="The design turn exceeded its total time budget.",
+            ).model_dump(mode="json")
+        }
+
+    def _catalog_timeout_result(state: State) -> dict[str, Any]:
+        _trace(
+            state,
+            "catalog_completed",
+            result="failed",
+            failure_code="tool_timeout",
+            retryable=True,
+        )
+        return {
+            "result": RunFailed(
+                code="catalog_timeout",
+                message="A product catalog operation exceeded its Tool time limit.",
+            ).model_dump(mode="json")
+        }
+
+    def _model_timeout_result(state: State) -> dict[str, Any]:
+        return {
+            "result": RunFailed(
+                code="model_timeout",
+                message="A specialist exceeded its model time limit.",
+            ).model_dump(mode="json")
+        }
+
+    def _runtime_limit_result(state: State, exc: RuntimeLimitExceeded) -> dict[str, Any]:
+        """Map bounded external stages to safe, stage-specific terminal failures."""
+        if isinstance(exc, RuntimeTurnTimeoutError) or exc.stage == "turn":
+            return _turn_timeout_result(state)
+        if exc.stage == "tool":
+            return _catalog_timeout_result(state)
+        return _model_timeout_result(state)
+
+    def _enter_turn_node(state: State) -> dict[str, Any] | None:
+        """Activate and enforce the one total budget at each graph-node boundary."""
+        turn_id = _current_turn_id()
+        activate_turn_budget(turn_id)
+        try:
+            ensure_turn_budget()
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
+        return None
+
     def _model() -> StructuredModel:
         nonlocal resolved_model
         if resolved_model is None:
@@ -642,18 +718,18 @@ def build_design_conversation(
         return resolved_chat_model
 
     def prepare_turn(state: State) -> dict[str, Any]:
-        turn_id = uuid.uuid4().hex
+        turn_key = _turn_key()
+        turn_id = start_trace_turn(turn_key)
         try:
-            start_turn_budget()
+            start_turn_budget(turn_id)
         except RuntimeLimitConfigurationError:
             return {
-                "turn_id": turn_id,
                 "result": RunFailed(
                     code="runtime_limit_configuration",
                     message="A configured runtime limit is invalid.",
                 ).model_dump(mode="json"),
             }
-        _trace({**state, "turn_id": turn_id}, "turn_started")
+        emit_trace("turn_started", turn_id=turn_id)
         development_chat_mode = False
         message = state.get("message")
         baseline = state.get("baseline")
@@ -688,7 +764,6 @@ def build_design_conversation(
             )
         except ValidationError:
             return {
-                "turn_id": turn_id,
                 "result": InvalidInput(
                     code="malformed_input",
                     message="The baseline design document or turn fields are malformed "
@@ -699,14 +774,12 @@ def build_design_conversation(
         room = normalize_room(turn.baseline.room.geometry)
         if isinstance(room, RoomRejection):
             return {
-                "turn_id": turn_id,
                 "result": InvalidInput(code=room.code, message=room.message).model_dump(mode="json")
             }
 
         rejection = check_baseline_products(turn.baseline)
         if rejection is not None:
             return {
-                "turn_id": turn_id,
                 "result": InvalidInput(code=rejection.code, message=rejection.message).model_dump(
                     mode="json"
                 )
@@ -722,7 +795,6 @@ def build_design_conversation(
         if prior_revision is not None:
             if current_revision < prior_revision:
                 return {
-                    "turn_id": turn_id,
                     "result": InvalidInput(
                         code="stale_baseline",
                         message="The baseline revision is older than the last observed "
@@ -731,7 +803,6 @@ def build_design_conversation(
                 }
             if current_revision == prior_revision and current_digest != prior_digest:
                 return {
-                    "turn_id": turn_id,
                     "result": InvalidInput(
                         code="revision_conflict",
                         message="The baseline shares its revision with a different "
@@ -742,7 +813,6 @@ def build_design_conversation(
         # Valid turn: update the last-observed markers and clear any prior terminal
         # result so a resumed thread re-classifies instead of short-circuiting to END.
         return {
-            "turn_id": turn_id,
             "message": turn.message,
             "baseline": turn.baseline.model_dump(mode="json"),
             "baseline_revision": turn.baseline_revision,
@@ -759,26 +829,16 @@ def build_design_conversation(
         }
 
     def classify(state: State) -> dict[str, Any]:
+        if timed_out := _enter_turn_node(state):
+            return timed_out
         document = StudioDesignDocument.model_validate(state["baseline"])
         _trace(state, "classification_started")
         try:
             action = classify_request(_model(), state["message"], room_summary(document))
         except ModelConfigError as exc:
             return _model_config_failed(exc)
-        except RuntimeLimitExceeded:
-            _trace(
-                state,
-                "classification_completed",
-                result="failed",
-                failure_code="model_timeout",
-                retryable=True,
-            )
-            return {
-                "result": RunFailed(
-                    code="model_timeout",
-                    message="The classifier exceeded its model time limit.",
-                ).model_dump(mode="json")
-            }
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except ModelError:
             _trace(
                 state,
@@ -797,6 +857,8 @@ def build_design_conversation(
         return {"root_action": action}
 
     def answer_question(state: State) -> dict[str, Any]:
+        if timed_out := _enter_turn_node(state):
+            return timed_out
         document = StudioDesignDocument.model_validate(state["baseline"])
         request = AnswerRequest(
             message=state["message"],
@@ -805,27 +867,29 @@ def build_design_conversation(
             recent_messages=_recent_message_texts(state.get("messages")),
         )
         try:
-            _trace_specialist_start(state, "architect", run_id=state["turn_id"], attempt=1)
+            _trace_specialist_start(state, "architect", run_id=_current_turn_id(), attempt=1)
             answer = _designer().answer(request)
         except ModelConfigError as exc:
             _trace_specialist_completed(
                 state,
                 "architect",
-                run_id=state["turn_id"],
+                run_id=_current_turn_id(),
                 attempt=1,
                 failure_code="model_unavailable",
             )
             return _model_config_failed(exc)
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except DesignerError as exc:
             _trace_specialist_completed(
                 state,
                 "architect",
-                run_id=state["turn_id"],
+                run_id=_current_turn_id(),
                 attempt=1,
                 failure_code="designer_failed",
             )
             return _designer_run_failed(exc, "The designer could not produce an answer.")
-        _trace_specialist_completed(state, "architect", run_id=state["turn_id"], attempt=1)
+        _trace_specialist_completed(state, "architect", run_id=_current_turn_id(), attempt=1)
         return _completed(
             state["message"],
             Answer(message=answer.answer, evidence=answer.evidence),
@@ -835,6 +899,8 @@ def build_design_conversation(
     # --- move_product_instances ---------------------------------------------------
 
     def move_products(state: State) -> dict[str, Any]:
+        if timed_out := _enter_turn_node(state):
+            return timed_out
         baseline = StudioDesignDocument.model_validate(state["baseline"])
         room = normalize_room(baseline.room.geometry)
         if isinstance(room, RoomRejection):  # defensive: prepare_turn already validated
@@ -913,6 +979,8 @@ def build_design_conversation(
             layout = _spatial_planner().move_products(request)
             validate_move_layout_handoff(request, layout)
             proposal = move_proposal_from_layout(layout)
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except ModelConfigError as exc:
             _trace_specialist_completed(
                 state,
@@ -982,6 +1050,8 @@ def build_design_conversation(
         )
         try:
             proposal = _designer().propose_move(request)
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except ModelConfigError as exc:
             return _model_config_failed(exc)
         except DesignerError as exc:
@@ -1079,6 +1149,8 @@ def build_design_conversation(
     # --- new_design ---------------------------------------------------------------
 
     def design_turn(state: State) -> dict[str, Any]:
+        if timed_out := _enter_turn_node(state):
+            return timed_out
         baseline = StudioDesignDocument.model_validate(state["baseline"])
         if baseline.entities:
             # new_design requires an empty room; a furnished baseline is out of slice.
@@ -1114,7 +1186,7 @@ def build_design_conversation(
         room: NormalizedRoom,
         max_budget: Decimal | None,
     ) -> dict[str, Any]:
-        run_id = uuid.uuid4().hex
+        run_id = _current_turn_id()
         request = NewDesignHandoffRequest(
             run_id=run_id,
             message=state["message"],
@@ -1125,6 +1197,8 @@ def build_design_conversation(
             handoff_runner = NewDesignHandoff(_architect(), _asset_curator(), _catalog())
             _trace_specialist_start(state, "architect", run_id=run_id, attempt=1)
             plan = handoff_runner.make_plan(request)
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except ModelConfigError as exc:
             _trace_specialist_completed(
                 state, "architect", run_id=run_id, attempt=1, failure_code="model_unavailable"
@@ -1344,6 +1418,8 @@ def build_design_conversation(
                 )
                 _trace_artifact(state, layout)
                 proposal = new_design_proposal_from_layout(plan, selection, layout)
+            except RuntimeLimitExceeded as exc:
+                return _runtime_limit_result(state, exc)
             except ModelConfigError as exc:
                 return _model_config_failed(exc)
             except CatalogTransportError:
@@ -1458,6 +1534,8 @@ def build_design_conversation(
         )
         try:
             proposal = _designer().propose_new_design(request)
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except ModelConfigError as exc:
             return _model_config_failed(exc)
         except DesignerError as exc:
@@ -1495,6 +1573,8 @@ def build_design_conversation(
                 product_selection=product_selection,
                 layout=layout,
             )
+        except RuntimeLimitExceeded as exc:
+            return _runtime_limit_result(state, exc)
         except CatalogTransportError:
             return {
                 "result": RunFailed(
@@ -1639,6 +1719,8 @@ def build_design_conversation(
                     retryable=True,
                 )
                 return _model_config_failed(exc)
+            except RuntimeLimitExceeded as exc:
+                return _runtime_limit_result(state, exc)
             except SpecialistLimitError:
                 _trace(
                     state,
@@ -1717,6 +1799,8 @@ def build_design_conversation(
         )
 
     def unsupported(state: State) -> dict[str, Any]:
+        if timed_out := _enter_turn_node(state):
+            return timed_out
         return _completed(
             state["message"],
             Unsupported(
@@ -1734,8 +1818,12 @@ def build_design_conversation(
         the ``messages`` channel. Present those failures there without changing the
         production caller contract.
         """
-        result = state.get("result")
+        turn_id = _current_turn_id()
+        timed_out = _enter_turn_node(state)
+        result = timed_out["result"] if timed_out is not None else state.get("result")
         if not isinstance(result, dict) or not isinstance(result.get("message"), str):
+            finish_turn_budget(turn_id)
+            finish_trace_turn(_turn_key())
             return {"decision_response": None}
         # A Decision Response belongs to exactly one invocation. LangGraph
         # checkpointers retain State for a thread, so clear it at every terminal
@@ -1767,7 +1855,8 @@ def build_design_conversation(
             retryable=(
                 True
                 if canonical_result.get("result") == "run_failed"
-                and canonical_result.get("code") in {"catalog_unavailable", "model_unavailable"}
+                and canonical_result.get("code")
+                in {"catalog_timeout", "catalog_unavailable", "model_unavailable"}
                 else False
                 if canonical_result.get("result") == "run_failed"
                 else None
@@ -1775,6 +1864,8 @@ def build_design_conversation(
         )
 
         if not state.get("development_chat_mode", False):
+            finish_turn_budget(turn_id)
+            finish_trace_turn(_turn_key())
             return completed
         messages = state.get("messages") or []
         last_message = messages[-1] if messages else None
@@ -1791,6 +1882,8 @@ def build_design_conversation(
                 "content": serialized_result,
             }
         ]
+        finish_turn_budget(turn_id)
+        finish_trace_turn(_turn_key())
         return completed
 
     def after_prepare(state: State) -> str:

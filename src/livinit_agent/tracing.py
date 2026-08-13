@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from contextlib import suppress
+from threading import Lock
 from typing import Any, Literal
+from uuid import uuid4
 
 from langgraph.config import get_stream_writer
 from pydantic import BaseModel, ConfigDict, Field
@@ -38,6 +40,33 @@ TraceEventName = Literal[
 ]
 
 _TRACE_FULL_PAYLOADS_ENV = "LIVINIT_TRACE_FULL_PAYLOADS"
+_ACTIVE_TRACE_TURNS: dict[str, str] = {}
+_ACTIVE_TRACE_TURNS_LOCK = Lock()
+
+
+def start_trace_turn(turn_key: str, *, turn_id: str | None = None) -> str:
+    """Create an opaque trace id for one active graph invocation.
+
+    The key is an invocation-local LangGraph configuration identity (normally its
+    thread id). It lives only in this bounded process registry and is removed at the
+    terminal node, never in checkpointed graph State or a Design Artifact.
+    """
+    turn_id = turn_id or uuid4().hex
+    with _ACTIVE_TRACE_TURNS_LOCK:
+        _ACTIVE_TRACE_TURNS[turn_key] = turn_id
+    return turn_id
+
+
+def trace_turn_id(turn_key: str) -> str | None:
+    """Return the active invocation's opaque trace id, if tracing was started."""
+    with _ACTIVE_TRACE_TURNS_LOCK:
+        return _ACTIVE_TRACE_TURNS.get(turn_key)
+
+
+def finish_trace_turn(turn_key: str) -> None:
+    """Forget an invocation-local trace id at its terminal boundary."""
+    with _ACTIVE_TRACE_TURNS_LOCK:
+        _ACTIVE_TRACE_TURNS.pop(turn_key, None)
 
 
 class TraceEvent(BaseModel):

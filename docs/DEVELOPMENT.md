@@ -180,4 +180,17 @@ confirm the `asset_transform` targets only the sofa Product Instance.
 
 Studio is a debugging surface. Executable tests remain authoritative.
 
+## Opt-in live specialist scenario
+
+To prove the configured model provider and PostgreSQL RAG catalog work together,
+set the provider credential selected by `LIVINIT_LLM_PROFILE`,
+`RAG_CONNECTION_STRING`, and `LIVINIT_LIVE_TESTS=1`, then run:
+
+```shell
+uv run pytest tests/test_live_specialist_scenario.py -q
+```
+
+This scenario is deliberately skipped in ordinary CI. It requests a sofa, small
+coffee table, and rug, then checks the complete replay-verified FE Design.
+
 Official persistence behavior: [LangGraph development-server data storage](https://docs.langchain.com/langsmith/data-storage-and-privacy#in-memory-development-server).

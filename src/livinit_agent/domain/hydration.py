@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from livinit_agent.catalog import HydratedProduct, ProductCatalog
 from livinit_agent.contracts.io import ValidationIssue
 from livinit_agent.contracts.studio import AssetSnapshot
+from livinit_agent.runtime_limits import call_catalog
 
 
 def _finite_positive(value: float) -> bool:
@@ -71,7 +72,7 @@ def hydrate_selected(catalog: ProductCatalog, product_ids: Iterable[str]) -> Hyd
     """
     result = HydrationResult()
     for product_id in dict.fromkeys(product_ids):  # unique, order-preserving
-        hydrated = catalog.hydrate(product_id)
+        hydrated = _hydrate_one(catalog, product_id)
         if hydrated is None:
             result.issues.append(
                 ValidationIssue(
@@ -96,3 +97,8 @@ def hydrate_selected(catalog: ProductCatalog, product_ids: Iterable[str]) -> Hyd
             continue
         result.snapshots[product_id] = to_snapshot(hydrated)
     return result
+
+
+def _hydrate_one(catalog: ProductCatalog, product_id: str) -> HydratedProduct | None:
+    """Bound one durable-fact lookup while retaining its exact selected identity."""
+    return call_catalog(lambda: catalog.hydrate(product_id))

@@ -31,6 +31,9 @@ packages = ["src/livinit_agent"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "live: requires configured external model and PostgreSQL RAG credentials",
+]
 
 [tool.mypy]
 python_version = "3.13"
